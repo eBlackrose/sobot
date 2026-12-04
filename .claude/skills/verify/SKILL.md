@@ -1,0 +1,20 @@
+---
+name: verify
+description: Check that a Sobot change works. Use after changing code and before committing or saying something is done.
+---
+
+1. Run `npm run check` from PowerShell.
+2. Run the browser test for what changed:
+
+| Changed | Run |
+| --- | --- |
+| `src/dashboard`, `src/popup`, `static` | `npm run ui` |
+| `llm.ts`, `ai.ts`, either `chatgpt.ts`, `jobtools.ts`, resume or salary code | `npm run gpt` |
+| `src/content/autofill`, `plan.ts`, `classify.ts` | `npm run e2e` (fills live forms, never submits) |
+| `jobright.ts` | `npm run jobright` (needs saved pages in `public/jobright pages`) |
+
+3. For a visual change, run `node test/browser/ui.mjs <path-prefix>` to save screenshots, and look at them.
+
+`e2e` uses live postings, so its filled and blocked counts vary. `0 failed` is what matters.
+
+These tests use a stand-in ChatGPT page, so they do not prove that the real chatgpt.com, Gmail sending or a real submission works. Say so when reporting.
