@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Sobot",
+  "version": "0.2.0",
+  "description": "Finds startup jobs, fills and tracks applications, and queues outreach to hiring decision-makers.",
+  "minimum_chrome_version": "120",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "identity", "scripting", "activeTab", "notifications"],
+  "host_permissions": [
+    "https://api.openai.com/*",
+    "https://chatgpt.com/*",
+    "https://api.apollo.io/*",
+    "https://api.hunter.io/*",
+    "https://api.rocketreach.co/*",
+    "https://api.contactout.com/*",
+    "https://gmail.googleapis.com/*",
+    "https://boards-api.greenhouse.io/*",
+    "https://api.lever.co/*",
+    "https://api.ashbyhq.com/*",
+    "https://apply.workable.com/*"
+  ],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Sobot", "default_popup": "popup.html", "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png" } },
+  "options_page": "dashboard.html",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://job-boards.greenhouse.io/*",
+        "https://job-boards.eu.greenhouse.io/*",
+        "https://boards.greenhouse.io/*",
+        "https://jobs.lever.co/*",
+        "https://jobs.eu.lever.co/*",
+        "https://jobs.ashbyhq.com/*",
+        "https://apply.workable.com/*",
+        "https://ats.rippling.com/*",
+        "https://jobs.smartrecruiters.com/*",
+        "https://*.bamboohr.com/careers/*"
+      ],
+      "js": ["content-autofill.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": ["https://chatgpt.com/*"],
+      "js": ["content-chatgpt.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://jobright.ai/*", "https://*.jobright.ai/*"],
+      "js": ["content-jobright.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

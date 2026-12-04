@@ -1,0 +1,21 @@
+node_modules/
+dist/
+*.log
+
+# Secrets and personal data. This repo is public.
+.env
+.env.*
+*.pem
+*.crx
+/public/
+/private/
+*resume*.pdf
+*Resume*.pdf
+sobot-backup*.json
+profile-*.json
+applications-*.csv
+sobot-contacts*.csv
+
+# Claude Code, per machine
+.claude/settings.local.json
+CLAUDE.local.md
