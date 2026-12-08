@@ -10,3 +10,9 @@ paths:
 - `askChatGpt` runs one request at a time, so keep the number of requests per job low.
 - Email goes out only through `sendApproved()`, which holds the caps, gaps and hours.
 - Record failures the person should know about with `logEvent`.
+- Which jobs a person wants (title, remote, country) is decided by `misfit` in `src/shared/target.ts`, for every source.
+- `settings.outreach` is the only switch for contact search, drafts, sending and follow-ups.
+- Autopilot (`autopilot.ts`) only strings existing pieces together on a timer: a quiet Jobright import in its own background tab, then the queue. What it may queue is decided by `autoApply` in `src/shared/startup.ts`. It is off until the person turns it on, and `autopilotGaps` in `settings.ts` says what the profile needs first. One timer covers every job source.
+- A form stopped by a question only the profile may answer does not use up the job: `profileHolds` in `classify.ts` recognises it and `holdForProfile` pauses applying until the profile has the answer.
+- Answer memory holds only what `reusableAnswer` in `classify.ts` allows: short facts. Knockout questions, long texts, "why us" questions and answers naming the company are neither saved nor read back.
+- The background never opens a sign-in window by itself. Only a button the person presses does.

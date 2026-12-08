@@ -12,9 +12,12 @@ description: Check that a Sobot change works. Use after changing code and before
 | `llm.ts`, `ai.ts`, either `chatgpt.ts`, `jobtools.ts`, resume or salary code | `npm run gpt` |
 | `src/content/autofill`, `plan.ts`, `classify.ts` | `npm run e2e` (fills live forms, never submits) |
 | `jobright.ts` | `npm run jobright` (needs saved pages in `public/jobright pages`) |
+| `queue.ts`, `autopilot.ts`, `outreach.ts`, `contacts.ts`, `gmail.ts`, or anything that touches several steps | `npm run flow` (about 10 minutes: it waits between applications and emails as the real thing does) |
 
 3. For a visual change, run `node test/browser/ui.mjs <path-prefix>` to save screenshots, and look at them.
 
 `e2e` uses live postings, so its filled and blocked counts vary. `0 failed` is what matters.
+
+`flow` answers the AI, the job list, the forms, the contact finder and Gmail itself. It proves the steps fit together, not that the real services answer the same way.
 
 These tests use a stand-in ChatGPT page, so they do not prove that the real chatgpt.com, Gmail sending or a real submission works. Say so when reporting.
