@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { contactoutEmail, liSlug, rocketreachEmail, titleRank } from '../../src/background/contacts';
-import { buildMime } from '../../src/background/gmail';
-import { capFor, inSendWindow } from '../../src/background/outreach';
+import { buildMime, signInHelp } from '../../src/background/gmail';
+import { capFor, inSendWindow, sendsByItself } from '../../src/background/outreach';
 import { DEFAULT_SETTINGS } from '../../src/shared/settings';
 
 describe('misc', () => {
@@ -36,6 +36,18 @@ describe('misc', () => {
     expect(m).toContain('Subject: =?UTF-8?B?');
     expect(() => buildMime('a@b.co\r\nBcc: x@y.z', 's', 'b')).toThrow();
   });
+  it('says what to do when Google blocks the sign-in', () => {
+    // Google shows "Error 403: access_denied" in its own window; Chrome only reports that the window was closed.
+    for (const e of ['The user did not approve access.', 'access_denied', 'Authorization page could not be loaded.']) {
+      expect(signInHelp(e)).toMatch(/Test users/);
+      expect(signInHelp(e)).toMatch(/Connect Gmail again/);
+    }
+    expect(signInHelp('redirect_uri_mismatch')).toMatch(/redirect/i);
+    // Anything else is passed on as it is.
+    // An earlier Google window was left open: Chrome refuses a second one.
+    expect(signInHelp('Only one web auth flow is allowed at a time.')).toMatch(/still open.*Close it.*Connect Gmail again/);
+    expect(signInHelp('network down')).toBe('Google sign-in failed: network down');
+  });
 });
 
 describe('careful email sending', () => {
@@ -49,6 +61,15 @@ describe('careful email sending', () => {
     expect(capFor(s, now - 20 * day, now)).toBe(15);
     expect(capFor({ ...s, dailyEmailCap: 4 }, now - 20 * day, now)).toBe(4);
     expect(capFor({ ...s, emailWarmup: false }, undefined, now)).toBe(15);
+  });
+  it('sends without approval only while autopilot is on, the person allowed it and Gmail is set up', () => {
+    const on = { ...DEFAULT_SETTINGS, autopilot: true, outreach: 'send' as const, googleClientId: 'x.apps.googleusercontent.com' };
+    expect(sendsByItself(on)).toBe(true);
+    expect(sendsByItself({ ...on, autopilot: false })).toBe(false);
+    expect(sendsByItself({ ...on, outreach: 'draft' })).toBe(false);
+    expect(sendsByItself({ ...on, outreach: 'off' })).toBe(false);
+    expect(sendsByItself({ ...on, googleClientId: '' })).toBe(false);
+    expect(sendsByItself(DEFAULT_SETTINGS)).toBe(false);
   });
   it('sends only in weekday business hours unless switched off', () => {
     expect(inSendWindow(s, new Date(2026, 5, 3, 10, 0))).toBe(true); // Wednesday morning

@@ -19,7 +19,7 @@ const FAKE = `<!doctype html><title>fake chat</title>
     const roleId = (prompt.split('[role id=')[1] || '').split(']')[0];
     const reply = /single word: ok/.test(prompt) ? { text: 'ok' }
       : /"roleId"/.test(prompt) ? { headline: 'Software Engineer', summary: 'Engineer with 8 years in TypeScript.', skills: [{ group: 'Languages', items: ['TypeScript', 'COBOL'] }], roles: [{ roleId, bullets: ['Built the billing API in TypeScript for the payments team', 'Grew revenue by 900% with a made-up project'] }], projects: [], gaps: ['Kubernetes'] }
-      : /"mustHave"/.test(prompt) ? { level: 'Senior', yearsRequired: 5, mustHave: ['TypeScript'], niceToHave: [], keywords: ['TypeScript'], salaryMin: 150000, salaryMax: 200000, salaryCurrency: 'USD', companyStage: 'Series B', companySize: '51-200', workModel: 'Remote', strengths: ['TypeScript'], gaps: ['Kubernetes'], redFlags: [], summary: 'A backend role.' }
+      : /"mustHave"/.test(prompt) ? { level: 'Senior', yearsRequired: 5, mustHave: ['TypeScript'], niceToHave: [], keywords: ['TypeScript'], salaryMin: 150000, salaryMax: 200000, salaryCurrency: 'USD', companyStage: 'Series B', companySize: '51-200', companyFounded: 2019, workModel: 'Remote', strengths: ['TypeScript'], gaps: ['Kubernetes'], redFlags: [], summary: 'A backend role.' }
       : { score: 77, reason: 'Echo of ' + prompt.length + ' chars' };
     const full = JSON.stringify(reply);
     const box = document.createElement('div'); box.dataset.messageAuthorRole = 'assistant';
@@ -88,7 +88,7 @@ check('structured request (job fit score) through the chat tab', added.ok && add
 // Analyse the job, write its resume, build the PDF.
 if (added.ok) {
   const an = await call({ type: 'job.analyze', id: added.data.id });
-  check('job analysis gives level, stage and a salary figure inside the posted range', an.ok && an.data.analysis.level === 'Senior' && an.data.analysis.salaryAsk === 183000, an.ok ? `ask ${an.data.analysis.salaryAsk}: ${an.data.analysis.salaryReason}` : an.error);
+  check('job analysis gives level, stage, founding year and a salary figure inside the posted range', an.ok && an.data.analysis.level === 'Senior' && an.data.analysis.companyFounded === 2019 && an.data.analysis.salaryAsk === 183000, an.ok ? `ask ${an.data.analysis.salaryAsk}: ${an.data.analysis.salaryReason}` : an.error);
   const rs = await call({ type: 'job.resume', id: added.data.id });
   const data = rs.ok ? rs.data.resume.data : undefined;
   check('resume for the job is written from the profile', !!data && data.roles[0].roleId === 'r1' && data.roles[0].bullets.length === 1, rs.ok ? JSON.stringify(data.roles[0].bullets) : rs.error);
@@ -110,17 +110,23 @@ if (added.ok) {
     const { profileIds } = await chrome.storage.local.get('profileIds');
     const base = (await chrome.storage.local.get('profile:' + profileIds[0]))['profile:' + profileIds[0]];
     const blank = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, Array.isArray(v) ? [] : typeof v === 'string' ? '' : v]));
-    await chrome.storage.local.set({ 'profile:px': { ...blank, id: 'px', label: 'Profile 2', resumeText: 'ADA KING Austin, TX' }, profileIds: [...profileIds, 'px'], activeProfile: 'px' });
+    await chrome.storage.local.set({ 'profile:px': { ...blank, id: 'px', label: 'Profile 2', resumeText: 'ADA KING\nAustin, TX | ada@example.com' }, profileIds: [...profileIds, 'px'], activeProfile: 'px' });
     return 'px';
   });
   await page.goto(`chrome-extension://${id}/dashboard.html#profile`);
   await page.reload();
-  await page.click('#resume summary');
-  await page.click('text=Fill empty sections from this text');
-  await page.waitForSelector('#resume .notice.ok, .err', { timeout: 90000 });
+  await page.click('text=Fill in my profile from this resume');
+  await page.waitForSelector('#resume .notice:has-text("Reading your resume")');
+  check('contact details appear at once, before ChatGPT answers', (await page.inputValue('#basics input >> nth=0')) === 'Ada');
+  if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-reading.png` });
+  // Refreshing the page in the middle must not lose the result.
+  await page.reload();
+  await page.waitForSelector('#resume .notice:has-text("Reading your resume")');
+  await page.waitForSelector('#resume .notice.ok, #resume .notice.bad', { timeout: 90000 });
+  await page.waitForSelector('#experience .row-card');
   const shown = await page.inputValue('#basics input >> nth=0');
   const saved = await page.evaluate(async (k) => (await chrome.storage.local.get(k))[k], 'profile:' + id2);
-  check('resume fills the profile on an unfamiliar ChatGPT layout', shown === 'Ada' && saved.firstName === 'Ada' && saved.work[0]?.company === 'Acme' && saved.label === 'Ada King' && saved.country === 'United States', JSON.stringify({ shown, label: saved.label, err: await page.locator('.err').allInnerTexts() }));
+  check('resume fills the profile on an unfamiliar ChatGPT layout', shown === 'Ada' && saved.firstName === 'Ada' && saved.work[0]?.company === 'Acme' && saved.label === 'Ada King' && saved.country === 'United States', JSON.stringify({ shown, label: saved.label, err: await page.locator('.notice.bad').allInnerTexts() }));
 }
 
 // Signed-out page must fail with a clear message, never hang.

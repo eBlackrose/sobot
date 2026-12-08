@@ -2,9 +2,10 @@
 import { describe, expect, it } from 'vitest';
 import { scanFields } from '../../src/content/autofill/fields';
 import { setSelect, setValue } from '../../src/content/autofill/setters';
-import { applyUrlFor, jobKey, parseAtsUrl } from '../../src/shared/ats';
-import { DECLINE, matchOption, questionKey, resolveField } from '../../src/shared/classify';
-import { EMPTY_PROFILE } from '../../src/shared/settings';
+import { applyUrlFor, formUrl, jobKey, parseAtsUrl } from '../../src/shared/ats';
+import { DECLINE, matchOption, profileHolds, questionKey, resolveField, reusableAnswer, stillUnanswered } from '../../src/shared/classify';
+import { jobLine } from '../../src/shared/resume';
+import { EMPTY_PROFILE, autopilotGaps } from '../../src/shared/settings';
 import type { Profile } from '../../src/shared/types';
 
 const p: Profile = { ...EMPTY_PROFILE, firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', phone: '+1 555 0100', city: 'Austin', state: 'TX', country: 'United States', linkedin: 'https://linkedin.com/in/ada', authorizedToWork: 'yes', requiresSponsorship: 'no', salaryExpectation: '$180,000' };
@@ -32,6 +33,17 @@ describe('ats urls', () => {
   });
 });
 
+describe('form links', () => {
+  it('goes to the page that has the form, whatever link the job came with', () => {
+    expect(formUrl('https://jobs.lever.co/acme/ab-12?lever-source=x')).toBe('https://jobs.lever.co/acme/ab-12/apply?lever-source=x');
+    expect(formUrl('https://jobs.lever.co/acme/ab-12/apply')).toBe('https://jobs.lever.co/acme/ab-12/apply');
+    expect(formUrl('https://jobs.ashbyhq.com/acme/uuid/')).toBe('https://jobs.ashbyhq.com/acme/uuid/application');
+    expect(formUrl('https://apply.workable.com/acme/j/ABC123/')).toBe('https://apply.workable.com/acme/j/ABC123/apply');
+    expect(formUrl('https://job-boards.greenhouse.io/acme/jobs/5')).toBe('https://job-boards.greenhouse.io/acme/jobs/5');
+    expect(formUrl('https://example.com/careers/1')).toBe('https://example.com/careers/1');
+  });
+});
+
 describe('field rules', () => {
   it('maps identity fields', () => {
     expect(val('First Name')).toBe('Ada');
@@ -55,12 +67,56 @@ describe('field rules', () => {
     expect(val('Social Security Number')).toBe('blocked');
     expect(val('Date of birth')).toBe('blocked');
   });
+  it('knows which questions stopped a form only because the profile is silent, so applying can wait instead of using up jobs', () => {
+    const empty = { ...p, authorizedToWork: '' as const, requiresSponsorship: '' as const, salaryExpectation: '', noticePeriod: '' };
+    const said = (label: string, prof: Profile) => {
+      const r = resolveField(label, 'radio', prof);
+      return `${label}: ${r.type === 'blocked' ? r.reason : ''}`;
+    };
+    const reason = [said('Are you legally authorized to work in the United States?', empty), said('Will you require sponsorship?', empty), said('Do you have an active security clearance?', empty)].join(' · ');
+    expect(profileHolds(reason, empty)).toEqual(['work authorization', 'sponsorship']);
+    // Once the profile has the answers nothing holds; a question the bot never answers does not hold either.
+    expect(profileHolds(reason, p)).toEqual([]);
+    expect(profileHolds(said('Do you have an active security clearance?', empty), empty)).toEqual([]);
+    expect(profileHolds('A captcha needs you', empty)).toEqual([]);
+    expect(stillUnanswered(['notice period', 'salary'], { ...empty, noticePeriod: '2 weeks' })).toEqual(['salary']);
+  });
+  it('reuses a remembered answer only where it cannot be wrong for the next company', () => {
+    // Short facts carry over.
+    expect(reusableAnswer('How many years of experience do you have with React?', '8', 'Young Co')).toBe(true);
+    expect(reusableAnswer('How did you hear about this job?', 'Company website', 'Young Co')).toBe(true);
+    // Written for one company: it names it, asks why here, or is a long text.
+    expect(reusableAnswer('Anything else?', 'I have followed Young Co since launch.', 'Young Co')).toBe(false);
+    expect(reusableAnswer('Why do you want to work here?', 'I like small teams.', 'Young Co')).toBe(false);
+    expect(reusableAnswer('What interests you about this role?', 'The product.', '')).toBe(false);
+    expect(reusableAnswer('Describe a project you are proud of', 'x'.repeat(200), '')).toBe(false);
+    expect(reusableAnswer('Cover letter', 'Dear team', '')).toBe(false);
+    // Only the profile answers these, also when a form asks them as free text.
+    expect(reusableAnswer('Are you legally authorized to work in the United States?', 'Yes', '')).toBe(false);
+    expect(reusableAnswer('Will you now or in the future require sponsorship for employment visa status?', 'No', '')).toBe(false);
+    expect(reusableAnswer('What are your salary expectations?', '$150,000', '')).toBe(false);
+  });
+  it('lets autopilot start only with the answers nearly every form asks for', () => {
+    const ready: Profile = { ...p, prefs: { target: 'fullstack' }, salaryFloor: '150000', work: [{ id: 'r1', company: 'Acme', title: 'Engineer', location: '', start: '', end: '', tech: '', bullets: '', extra: '' }] };
+    expect(autopilotGaps(ready)).toEqual([]);
+    expect(autopilotGaps({ ...ready, requiresSponsorship: '' })).toEqual(['the two work authorization answers']);
+    expect(autopilotGaps({ ...ready, salaryFloor: '', salaryTarget: '' })).toEqual(['a salary floor or target']);
+    expect(autopilotGaps({ ...ready, prefs: {} })).toEqual(['a target role']);
+  });
   it('declines EEO questions by default and leaves open questions to the AI', () => {
     expect(val('Gender', 'select')).toBe(DECLINE);
     expect(val('Veteran Status', 'select')).toBe(DECLINE);
     expect(val('Why do you want to work at Acme?', 'textarea')).toBe('unknown');
     expect(val('How many years of experience do you have with Rust?')).toBe('unknown');
     expect(val('Resume/CV', 'file')).toBe('resume');
+  });
+  it('answers "most recent employer" from the work history, but not "current employer" for someone between jobs', () => {
+    const between = { ...p, work: [{ id: 'r1', company: 'Acme', title: 'Engineer', location: '', start: 'Jan 2020', end: 'Sep 2026', tech: '', bullets: '', extra: '' }] };
+    expect(val('Current or most recent employer', 'text', between)).toBe('Acme');
+    expect(val('Most recent job title', 'text', between)).toBe('Engineer');
+    expect(val('Current company', 'text', between)).toBe('unknown');
+    expect(jobLine(between)).toBe('Most recent job: Engineer at Acme (ended Sep 2026)');
+    expect(jobLine(p)).toBe('');
   });
   it('normalises question keys', () => {
     expect(questionKey('Why Acme?  *')).toBe(questionKey('why acme'));
