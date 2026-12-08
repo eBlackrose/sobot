@@ -1,3 +1,4 @@
+import { wordings } from './options';
 import type { Profile } from './types';
 
 /**
@@ -30,6 +31,8 @@ type Rule = {
   not?: RegExp;
   get: (p: Profile) => string;
   knockout?: boolean;
+  /** Never answered by the bot, whatever the profile holds. */
+  never?: boolean;
   label: string;
   /** Answer is Yes/No: only valid for choice fields, a free-text box wants a sentence. */
   choiceOnly?: boolean;
@@ -47,9 +50,9 @@ const yn = (v: '' | 'yes' | 'no') => (v === 'yes' ? 'Yes' : v === 'no' ? 'No' : 
  */
 const RULES: Rule[] = [
   // --- never guess: block outright ---
-  { label: 'sensitive id', test: /\b(ssn|social security|national id|passport number|driver'?s licen[cs]e number|date of birth|birth ?date|\bdob\b)\b/, get: () => '', knockout: true },
-  { label: 'references', test: /\breference(s)?\b.*\b(name|email|phone|contact)\b|\bprovide .*references\b/, get: () => '', knockout: true },
-  { label: 'clearance', test: /\bsecurity clearance\b/, get: () => '', knockout: true },
+  { label: 'sensitive id', test: /\b(ssn|social security|national id|passport number|driver'?s licen[cs]e number|date of birth|birth ?date|\bdob\b)\b/, get: () => '', knockout: true, never: true },
+  { label: 'references', test: /\breference(s)?\b.*\b(name|email|phone|contact)\b|\bprovide .*references\b/, get: () => '', knockout: true, never: true },
+  { label: 'clearance', test: /\bsecurity clearance\b/, get: () => '', knockout: true, never: true },
 
   // --- knockout questions: profile only ---
   { label: 'sponsorship', test: /\bsponsor(ship)?\b|\bvisa\b.*\b(require|need)\b|\b(require|need)\b.*\bvisa\b/, get: (p) => yn(p.requiresSponsorship), knockout: true, choiceOnly: true },
@@ -85,8 +88,11 @@ const RULES: Rule[] = [
   { label: 'state', test: /^(state|province|region)$|\bstate\/province\b/, get: (p) => p.state },
   { label: 'country', test: /\bcountry\b/, not: /\bcode\b/, get: (p) => p.country },
   { label: 'location', test: /\b(current )?location\b|\bwhere are you (currently )?(based|located)\b|\bcity (and|&|,) state\b/, get: (p) => [p.city, p.state, p.country].filter(Boolean).join(', ') },
-  { label: 'current company', test: /\b(current|present|most recent) (company|employer)\b|^(company|employer|org(anization)?)$/, get: (p) => p.currentCompany },
-  { label: 'current title', test: /\b(current|present|most recent) (job )?(title|role|position)\b|^(job )?title$/, get: (p) => p.currentTitle },
+  // "Current or most recent" can be answered from the work history (most recent first). Plain "current" cannot: the person may be between jobs.
+  { label: 'most recent company', test: /\bmost recent (company|employer)\b/, get: (p) => p.currentCompany || p.work[0]?.company || '' },
+  { label: 'most recent title', test: /\bmost recent (job )?(title|role|position)\b/, get: (p) => p.currentTitle || p.work[0]?.title || '' },
+  { label: 'current company', test: /\b(current|present) (company|employer)\b|^(company|employer|org(anization)?)$/, get: (p) => p.currentCompany },
+  { label: 'current title', test: /\b(current|present) (job )?(title|role|position)\b|^(job )?title$/, get: (p) => p.currentTitle },
   { label: 'years of experience', test: /\b(total )?years of (professional |relevant |work )?experience\b/, not: /\bwith\b|\bin\b .+|\d|\bminimum\b|\bat least\b/, get: (p) => p.yearsOfExperience, textOnly: true },
   { label: 'school', test: /^(school|university|college|institution)( name)?$/, get: (p) => p.education[0]?.school ?? '' },
   { label: 'degree', test: /^degree$|\bhighest (level of )?(degree|education)\b/, get: (p) => p.education[0]?.degree ?? '' },
@@ -111,27 +117,72 @@ export function resolveField(label: string, kind: FieldKind, profile: Profile): 
     if ((r.choiceOnly && isText(kind)) || (r.textOnly && !isText(kind))) return { type: 'unknown', rule: r.label };
     const value = r.get(profile);
     if (value) return { type: 'value', value, source: 'profile', rule: r.label };
-    if (r.knockout) return { type: 'blocked', reason: `Needs your answer (${r.label}). Set it in Profile to automate.`, rule: r.label };
+    if (r.knockout) return { type: 'blocked', reason: r.never ? `Needs your answer (${r.label}). Sobot never answers this one for you.` : `Needs your answer (${r.label}). Set it in Profile to automate.`, rule: r.label };
     return { type: 'unknown', rule: r.label };
   }
   return { type: 'unknown' };
 }
 
-const DECLINE_RE = /\b(decline|prefer not|don'?t wish|do not wish|not to (say|answer|disclose|identify)|choose not|rather not)\b/;
+/** Questions written for one company or one role: the answer for the last company is wrong for the next. */
+const PER_JOB = /\bwhy\b|\b(interest|excit|motivat|attract|appeal)\w*\b/;
+
+/**
+ * Whether a submitted answer may be used again on another company's form.
+ * Knockout questions stay with the profile (also when a form asks them as free
+ * text), and anything written for one company is written again for the next:
+ * a long text, a "why us" question, or an answer that names the company.
+ */
+export function reusableAnswer(label: string, value: string, company = ''): boolean {
+  const n = norm(label);
+  if (!n || !value.trim() || value.length > 160) return false;
+  if (COVER.test(n) || PER_JOB.test(n)) return false;
+  if (RULES.find((r) => r.test.test(n) && !r.not?.test(n))?.knockout) return false;
+  const c = norm(company);
+  return !(c && norm(value).includes(c));
+}
+
+/**
+ * Questions that stopped a form because the profile has no answer for them
+ * ("salary", "sponsorship"), read from the reason the form filler gave, and
+ * still unanswered in this profile. The next form would stop at the same
+ * question, so applying waits for the person instead of using up the jobs.
+ */
+export function profileHolds(reason: string | undefined, p: Profile): string[] {
+  const asked = [...(reason ?? '').matchAll(/Needs your answer \(([^)]+)\)\. Set it in Profile/g)].map((m) => m[1]);
+  return stillUnanswered(asked, p);
+}
+
+/** Which of these questions the profile still cannot answer. */
+export function stillUnanswered(labels: string[], p: Profile): string[] {
+  return [...new Set(labels)].filter((l) => {
+    const r = RULES.find((x) => x.label === l);
+    return !!r && !r.never && !r.get(p);
+  });
+}
+
+const DECLINE_RE = /\b(decline|prefer not|don'?t (wish|want)|do not (wish|want)|not to (say|answer|disclose|identify)|choose not|rather not)\b/;
 const YES_RE = /^(yes|y|true|i do|i am|i will|i have)\b/;
 const NO_RE = /^(no|n|false|i do not|i don'?t|i am not|i will not|i have not)\b/;
 
 /**
  * Pick the option that best matches a desired answer. Returns undefined when
  * nothing is a confident match, so the caller blocks instead of guessing.
+ * With a rule name, the other wordings of a profile answer count too.
  */
-export function matchOption(options: string[], desired: string): string | undefined {
+export function matchOption(options: string[], desired: string, rule?: string): string | undefined {
   const opts = options.map((o) => ({ raw: o, n: norm(o) })).filter((o) => o.n && !/^(select|choose|please select)\b|^-+$/.test(o.n));
   if (desired === DECLINE) return opts.find((o) => DECLINE_RE.test(o.n))?.raw;
   const d = norm(desired);
   if (!d) return undefined;
   const exact = opts.find((o) => o.n === d);
   if (exact) return exact.raw;
+  const also = wordings(rule, desired, norm);
+  if (also) {
+    const hits = opts.filter((o) => also.test(o.n) && !DECLINE_RE.test(o.n));
+    if (hits.length === 1) return hits[0].raw;
+    // Likeness is no guide here: "Female" contains "male".
+    if (hits.length > 1 || /^(eeo:|pronouns|authorization)/.test(rule!)) return undefined;
+  }
   if (YES_RE.test(d) || NO_RE.test(d)) {
     const want = YES_RE.test(d) ? YES_RE : NO_RE;
     const hits = opts.filter((o) => want.test(o.n));

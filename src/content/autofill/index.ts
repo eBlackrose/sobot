@@ -213,16 +213,36 @@ function submitButton(): HTMLElement | undefined {
   );
 }
 
-async function report(outcome: 'applied' | 'needs_review' | 'failed', reason?: string) {
-  if (reported && outcome !== 'applied') return;
-  reported = true;
-  const learned = rows
-    .filter((r) => r.field.kind !== 'file')
+/** What was in the form when it was sent, and whether the person changed what the bot had put there. */
+const learned = () =>
+  rows
+    // A single tick box (consent) is decided by rule each time; there is nothing to remember.
+    .filter((r) => r.field.kind !== 'file' && !(r.field.kind === 'checkbox' && !r.field.multi))
     .map((r) => {
       const now = lastSnapshot.get(r.field.id) ?? '';
       return { label: r.field.label, value: now, edited: !!now && now !== (filled.get(r.field.id) ?? '') };
     });
-  await send({ type: 'page.report', url: location.href, outcome, reason, answers: answers(), learned: outcome === 'applied' ? learned : undefined }).catch(() => {});
+
+async function report(outcome: 'applied' | 'needs_review' | 'failed', reason?: string) {
+  if (reported && outcome !== 'applied') return;
+  reported = true;
+  await send({ type: 'page.report', url: location.href, outcome, reason, answers: answers(), learned: outcome === 'applied' ? learned() : undefined }).catch(() => {});
+}
+
+interface Pending {
+  at: number;
+  answers?: FilledAnswer[];
+  learned?: ReturnType<typeof learned>;
+}
+
+/** A submit that was waiting for its confirmation when the page changed. */
+function pendingSubmit(): Pending | undefined {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(FLAG) ?? 'null');
+    return typeof v === 'number' ? { at: v } : v && typeof v.at === 'number' ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 let lastSnapshot = new Map<string, string>();
@@ -232,7 +252,9 @@ const snapshot = () => {
 
 /** After any submit (ours or the human's): wait for proof, never click again. */
 async function watchOutcome(byBot: boolean) {
-  sessionStorage.setItem(FLAG, String(Date.now()));
+  // Some sites (Lever) answer a submit with a new page. The answers go along, so the page that confirms can still report them.
+  const pending: Pending = { at: Date.now(), answers: answers(), learned: learned() };
+  sessionStorage.setItem(FLAG, JSON.stringify(pending));
   panel.setStatus('Submitted, waiting for confirmation…');
   const end = Date.now() + 45_000;
   while (Date.now() < end) {
@@ -298,21 +320,30 @@ function watchHumanSubmit() {
 async function init() {
   if (window.__sobotLoaded) return;
   window.__sobotLoaded = true;
+  chrome.runtime.onMessage.addListener((m, _sender, reply) => {
+    if (m?.type === 'sobot.ping') reply(true);
+  });
 
   // A redirect to a "thanks" page loses our state; the flag survives it.
-  const pending = Number(sessionStorage.getItem(FLAG) ?? 0);
-  if (pending && Date.now() - pending < 120_000) {
+  const pending = pendingSubmit();
+  if (pending && Date.now() - pending.at < 120_000) {
     await sleep(1500);
     if (confirmed()) {
       sessionStorage.removeItem(FLAG);
-      await send({ type: 'page.report', url: document.referrer || location.href, outcome: 'applied' }).catch(() => {});
+      await send({ type: 'page.report', url: document.referrer || location.href, outcome: 'applied', answers: pending.answers, learned: pending.learned }).catch(() => {});
       return;
     }
   }
 
   const ref = parseAtsUrl(location.href);
   const fields = await waitForForm(ref ? 25_000 : 4_000);
-  if (!fields.length) return;
+  if (!fields.length) {
+    // The queue is waiting for this page: say that there is nothing to fill.
+    if (ref && window === window.top && (await send<PageContext>({ type: 'page.context', url: location.href })).queued) {
+      await send({ type: 'page.report', url: location.href, outcome: 'needs_review', reason: 'No application form was found on this page. The job may be closed, or the form may need a click first.' });
+    }
+    return;
+  }
 
   const h1 = document.querySelector('h1')?.textContent?.trim();
   ctx = await send<PageContext>({ type: 'page.context', url: location.href, title: h1 });
@@ -330,7 +361,7 @@ async function init() {
   });
 
   if (ctx.alreadyApplied) return panel.setStatus('You already applied to this job. Not filling again.', 'warn');
-  if (!ctx.ready) return panel.setStatus('Finish setup (profile + OpenAI key) in the Sobot dashboard.', 'warn');
+  if (!ctx.ready) return panel.setStatus('Setup is not finished. Open the Sobot dashboard: Home lists what is missing.', 'warn');
   if (ctx.queued) await run().catch((e) => report('failed', String(e.message ?? e)));
   else panel.setStatus('Ready. Press Fill to complete this form.');
 }

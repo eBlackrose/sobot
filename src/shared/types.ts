@@ -29,6 +29,30 @@ export interface JobEvent {
   note?: string;
 }
 
+/** What is known about the company behind a job. Every field is optional: unknown stays unknown. */
+export interface CompanyInfo {
+  /** e.g. "Seed", "Series A", "Early Stage". */
+  stage?: string;
+  /** Head count as a range, e.g. "11-50". */
+  size?: string;
+  /** Year founded. */
+  founded?: number;
+  /** Total raised, e.g. "$2.2M". */
+  funding?: string;
+  sponsorsVisa?: boolean;
+  /** True when the job source marks the company as a staffing or recruiting agency. */
+  agency?: boolean;
+  /** One or two sentences about what the company does. */
+  about?: string;
+  /** e.g. "Fintech, Payments". */
+  industry?: string;
+  /** Where the company is based. */
+  hq?: string;
+  investors?: string;
+  linkedin?: string;
+  crunchbase?: string;
+}
+
 export interface Job {
   id: string; // scopedId(profileId, jobKey(url))
   profileId: string;
@@ -39,10 +63,16 @@ export interface Job {
   title: string;
   company: string;
   companyDomain?: string;
+  /** Address of the company's logo picture, when the job source has one. */
+  logo?: string;
+  /** Size, founding year and stage, from the job source or typed in by the person. */
+  companyInfo?: CompanyInfo;
   location?: string;
   remote?: boolean;
   url: string;
   applyUrl?: string;
+  /** The tab the bot left open with this job's form filled in, when it needs the person. Gone after a browser restart. */
+  formTab?: number;
   description?: string;
   salary?: string;
   postedAt?: number;
@@ -53,6 +83,8 @@ export interface Job {
   statusAt: number;
   appliedAt?: number;
   appliedVia?: 'jobright' | 'sobot' | 'manual';
+  /** Read from Jobright's Applied list, not applied by Sobot: never counts toward today's limit. */
+  appliedEarlier?: boolean;
   error?: string;
   notes?: string;
   /** What was submitted, kept so you can prepare for interviews. */
@@ -83,6 +115,8 @@ export interface JobAnalysis {
   /** e.g. "Seed", "Series B", "Public", "" when unknown. */
   companyStage: string;
   companySize: string;
+  /** Year founded, only when the posting states it; 0 or missing otherwise. */
+  companyFounded?: number;
   workModel: string;
   /** Requirements the profile clearly meets. */
   strengths: string[];
@@ -173,6 +207,8 @@ export interface Outreach {
   /** 0 = first email, 1+ = follow-ups. */
   step: number;
   error?: string;
+  /** The person approved this one after it was held back for an unverified address: send it as it is. */
+  anyway?: boolean;
 }
 
 /** A remembered answer to an application question. User-confirmed answers always beat AI ones. */
@@ -234,7 +270,7 @@ export interface Education {
 }
 
 /** Settings that belong to one profile instead of the whole extension. */
-export type ProfilePrefs = Partial<Pick<Settings, 'titleInclude' | 'titleExclude' | 'locationInclude' | 'remoteOnly' | 'minScore' | 'senderSignature'>>;
+export type ProfilePrefs = Partial<Pick<Settings, 'target' | 'titleInclude' | 'titleExclude' | 'minScore' | 'senderSignature' | 'startupMaxSize' | 'startupMaxAge' | 'outreach'>>;
 
 export interface Profile {
   id: string;
@@ -269,16 +305,15 @@ export interface Profile {
   skills: string;
   certifications: string;
   spokenLanguages: string;
-  /** Roles this person is going for, comma separated. */
-  targetTitles: string;
+  /** Skills jobs asked for that this person says they have not used, comma separated. */
+  skillsNo: string;
   /** Intern, Junior, Mid, Senior, Staff, Principal, Manager. */
   seniority: string;
   /** Yearly, in salaryCurrency. The bot never answers below the floor. */
   salaryFloor: string;
   salaryTarget: string;
   salaryCurrency: string;
-  /** Remote, Hybrid, On-site: comma separated. */
-  workModes: string;
+  /** Comma separated, e.g. "Full-time, Contract". */
   employmentTypes: string;
   timezone: string;
   /** Free text notes about the person, never sent anywhere. */
@@ -319,6 +354,21 @@ export interface Settings {
   chatgptTemporary: boolean;
   /** Optional model slug appended to the ChatGPT URL; empty = your ChatGPT default. */
   chatgptModel: string;
+  /** A company with more people than this is not a startup for this person. */
+  startupMaxSize: number;
+  /** Nor is one founded more than this many years ago. */
+  startupMaxAge: number;
+  /** Find jobs, queue the ones that pass the rules, apply and send emails without being asked. */
+  autopilot: boolean;
+  /** Minutes between two automatic checks of Jobright. */
+  jobrightIntervalMin: number;
+  /** Autopilot also applies when company size or founding year is unknown (never when one is over a limit). */
+  autoApplyUnknown: boolean;
+  /**
+   * Emails to people at companies applied to. off = no contact search and no emails;
+   * draft = written for approval; send = sent without approval while autopilot is on.
+   */
+  outreach: 'off' | 'draft' | 'send';
   /** Write a resume for each job and upload that instead of the profile's file. */
   tailorResume: boolean;
   openaiKey: string;
@@ -346,18 +396,18 @@ export interface Settings {
   /** Seconds between two automatic applications. */
   applyDelaySec: number;
   minScore: number;
-  titleInclude: string; // comma separated keywords
+  /** The kind of role this person is going for. Not chosen yet counts as both. */
+  target: '' | 'fullstack' | 'ai' | 'both';
+  /** Comma separated title words to accept besides the target role's own titles. */
+  titleInclude: string;
   titleExclude: string;
-  locationInclude: string;
-  remoteOnly: boolean;
+  /** Where the person lives. Read from the profile by getSettings, never saved as a setting. */
+  country: string;
   contactTitles: string; // comma separated, in priority order
   contactsPerCompany: number;
-  autoFindContacts: boolean;
-  autoDraftOutreach: boolean;
   followUpDays: number; // 0 = off
   outreachTone: string;
   senderSignature: string;
-  watchIntervalMin: number;
   /** Regex (case-insensitive) matching the text of Jobright's auto-apply button. */
   jobrightApplyPattern: string;
   /** Optional CSS selector for a job card on Jobright, if the built-in detection misses. */

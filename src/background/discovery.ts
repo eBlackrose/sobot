@@ -1,7 +1,8 @@
 import { applyUrlFor, jobKey, looseKey, parseAtsUrl } from '../shared/ats';
 import { db, logEvent } from '../shared/db';
-import { aiReady, csv, getActiveProfileId, getProfile, getSettings, scopedId } from '../shared/settings';
-import type { Job, Settings, WatchCompany } from '../shared/types';
+import { misfit } from '../shared/target';
+import { aiReady, getActiveProfileId, getProfile, getSettings, hasResume, scopedId } from '../shared/settings';
+import type { Job, WatchCompany } from '../shared/types';
 import { scoreJob } from './ai';
 
 type Listed = Pick<Job, 'title' | 'url' | 'location' | 'remote' | 'description' | 'postedAt' | 'salary'> & { jobId: string };
@@ -50,7 +51,7 @@ async function listJobs(c: WatchCompany): Promise<{ name?: string; jobs: Listed[
           title: x.text,
           url: x.hostedUrl,
           location: x.categories?.location,
-          remote: x.workplaceType === 'remote' || /remote/i.test(x.categories?.location ?? ''),
+          remote: x.workplaceType ? x.workplaceType === 'remote' : /remote/i.test(x.categories?.location ?? ''),
           description: [x.descriptionPlain, ...(x.lists ?? []).map((l: any) => `${l.text}\n${strip(l.content)}`), x.additionalPlain].filter(Boolean).join('\n\n'),
           postedAt: x.createdAt,
         })),
@@ -64,7 +65,8 @@ async function listJobs(c: WatchCompany): Promise<{ name?: string; jobs: Listed[
           title: x.title,
           url: x.jobUrl,
           location: x.location,
-          remote: !!x.isRemote,
+          // Ashby marks hybrid jobs as remote too; the workplace type tells them apart.
+          remote: x.workplaceType ? x.workplaceType === 'Remote' : !!x.isRemote,
           description: x.descriptionPlain ?? strip(x.descriptionHtml),
           salary: x.compensation?.compensationTierSummary,
           postedAt: Date.parse(x.publishedAt) || undefined,
@@ -114,24 +116,10 @@ export async function fetchPosting(url: string): Promise<Partial<Job> | undefine
   return undefined;
 }
 
-const has = (hay: string, needles: string[]) => needles.some((n) => new RegExp(`(^|[^a-z0-9])${n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(hay.toLowerCase()));
-
-/** Cheap keyword filters applied before any model call. */
-export function passesFilters(j: Pick<Job, 'title' | 'location' | 'remote'>, s: Settings): boolean {
-  const inc = csv(s.titleInclude);
-  const exc = csv(s.titleExclude);
-  if (inc.length && !has(j.title, inc)) return false;
-  if (exc.length && has(j.title, exc)) return false;
-  if (s.remoteOnly && !j.remote && !/remote/i.test(j.location ?? '')) return false;
-  const loc = csv(s.locationInclude);
-  if (loc.length && !j.remote && !has(j.location ?? '', loc)) return false;
-  return true;
-}
-
 /** Insert a job unless it (or a same-company same-title twin) already exists. */
-export async function upsertJob(j: Omit<Job, 'id' | 'discoveredAt' | 'status' | 'statusAt'> & Partial<Pick<Job, 'status'>>): Promise<{ job: Job; created: boolean }> {
+export async function upsertJob(j: Omit<Job, 'id' | 'discoveredAt' | 'status' | 'statusAt'> & Partial<Pick<Job, 'status'>>, key = jobKey(j.applyUrl || j.url)): Promise<{ job: Job; created: boolean }> {
   const d = await db();
-  const id = scopedId(j.profileId, jobKey(j.applyUrl || j.url));
+  const id = scopedId(j.profileId, key);
   const existing = (await d.get('jobs', id)) ?? (await d.getAllFromIndex('jobs', 'company', j.company)).find((x) => x.profileId === j.profileId && looseKey(x.company, x.title) === looseKey(j.company, j.title));
   if (existing) {
     // Fill gaps only; never downgrade status.
@@ -147,7 +135,7 @@ export async function upsertJob(j: Omit<Job, 'id' | 'discoveredAt' | 'status' | 
 
 export async function scoreAndStore(job: Job) {
   const [profile, s] = await Promise.all([getProfile(job.profileId), getSettings(job.profileId)]);
-  if (!aiReady(s) || !profile.resumeText) return job;
+  if (!aiReady(s) || !(profile.resumeText || hasResume(profile))) return job;
   try {
     const { score, reason } = await scoreJob(job, profile, s);
     const d = await db();
@@ -169,7 +157,7 @@ export async function checkCompany(c: WatchCompany): Promise<number> {
     const { name, jobs } = await listJobs(c);
     if (name && (!c.name || c.name === c.token)) c.name = name;
     for (const l of jobs) {
-      if (!passesFilters(l, s)) continue;
+      if (misfit(l, s)) continue;
       const { job, created } = await upsertJob({
         profileId: c.profileId,
         source: 'watchlist',

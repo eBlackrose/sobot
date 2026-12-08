@@ -1,9 +1,10 @@
 import { logEvent, patchJob } from '../shared/db';
 import type { ResumeFile } from '../shared/messages';
-import { baseResume, guardResume, resumeFileName } from '../shared/resume';
+import { baseResume, guardResume, resumeFileName, unused } from '../shared/resume';
 import { renderResumePdf, toBase64 } from '../shared/resumePdf';
 import { formatMoney, salaryAsk } from '../shared/salary';
 import { aiReady, getSettings } from '../shared/settings';
+import { placeOf } from '../shared/target';
 import type { Job, Profile } from '../shared/types';
 import { analyzeJob, tailorResume } from './ai';
 
@@ -30,6 +31,8 @@ export async function analyze(job: Job, profile: Profile): Promise<Job> {
     gaps: list(f.gaps, 6),
     redFlags: list(f.redFlags, 4),
     companySize: String(f.companySize ?? ''),
+    // A year is kept only when it can be one.
+    companyFounded: num(f.companyFounded) > 1800 && num(f.companyFounded) <= new Date().getFullYear() ? num(f.companyFounded) : 0,
     workModel: String(f.workModel ?? ''),
     summary: String(f.summary ?? ''),
     salaryAsk: ask,
@@ -50,10 +53,16 @@ export async function ensureAnalysis(job: Job, profile: Profile): Promise<Job> {
   }
 }
 
-/** For answering a form: the salary answer is this job's figure, not the profile's general one. */
+/**
+ * The profile as it answers one job's form. The salary is this job's figure.
+ * "Authorized to work" is answered for the person's own country only: for a
+ * job in another one those questions go to the person.
+ */
 export function profileForJobAnswers(profile: Profile, job?: Job): Profile {
-  const ask = job?.analysis?.salaryAsk;
-  return ask ? { ...profile, salaryExpectation: formatMoney(ask, profile.salaryCurrency) } : profile;
+  const a = job?.analysis ?? { salaryMin: 0, salaryMax: 0, salaryCurrency: '', companyStage: '', level: '' };
+  const ask = job?.analysis?.salaryAsk || salaryAsk(profile, a).ask;
+  const abroad = !!job && placeOf({ ...job, remote: true }, profile.country) === 'abroad';
+  return { ...profile, ...(ask ? { salaryExpectation: formatMoney(ask, profile.salaryCurrency) } : {}), ...(abroad ? { authorizedToWork: '' as const, requiresSponsorship: '' as const } : {}) };
 }
 
 /** The resume written for this job (written now if missing or `fresh`), checked against the profile. */
@@ -61,7 +70,19 @@ export async function ensureResume(job: Job, profile: Profile, fresh = false): P
   if (job.resume && !fresh) return job;
   if (!profile.work.some((w) => w.company && w.title)) throw new Error('Add the work history to the profile first: the resume is written from it.');
   const analysed = await ensureAnalysis(job, profile);
-  const data = guardResume(await tailorResume(analysed, profile), profile);
+  const terms = analysed.analysis?.keywords ?? [];
+  const check = { title: job.title, terms, target: profile.prefs.target };
+  let data = guardResume(await tailorResume(analysed, profile), profile, check);
+  // One more try when the experience leaves out things the person really did and this job asks for.
+  const missed = unused(profile, data, terms);
+  if (missed.length > 1) {
+    try {
+      const second = guardResume(await tailorResume(analysed, profile, missed), profile, check);
+      if (unused(profile, second, terms).length < missed.length) data = second;
+    } catch (e) {
+      await logEvent('warn', `The resume was not improved a second time: ${(e as Error).message}`, job.id);
+    }
+  }
   return (await patchJob(job.id, { resume: { data, generatedAt: Date.now() } })) ?? job;
 }
 

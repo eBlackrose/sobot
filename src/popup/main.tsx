@@ -23,6 +23,7 @@ function Popup() {
     void chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => setTab(t));
   }, []);
   const act = async (fn: () => Promise<unknown>, done: string) => {
+    setMsg('One moment…');
     try {
       await fn();
       setMsg(done);
@@ -32,12 +33,13 @@ function Popup() {
     refresh();
   };
   const ref = tab?.url ? parseAtsUrl(tab.url) : undefined;
+  const onJobright = /^https:\/\/([\w-]+\.)?jobright\.ai\//.test(tab?.url ?? '');
   const board = ref?.token && ['greenhouse', 'lever', 'ashby', 'workable'].includes(ref.ats);
 
   return (
     <div className="popup">
       <div className="brand">
-        <img src="icons/icon48.png" alt="" width="28" height="28" />
+        <img src="icons/icon.svg" alt="" width="28" height="28" />
         <span>sobot</span>
       </div>
       {who.list.length > 1 && (
@@ -55,14 +57,17 @@ function Popup() {
       {st?.running ? (
         <button onClick={() => act(() => send({ type: 'queue.stop' }), 'Stopped')}>Stop queue</button>
       ) : (
-        <button className="primary" onClick={() => act(() => send({ type: 'queue.start' }), 'Queue started')}>
+        <button className="primary" onClick={() => act(async () => {
+          const q = await send<Status>({ type: 'queue.start' });
+          if (!q.running) throw new Error(q.note ?? 'The queue did not start.');
+        }, 'Started')}>
           Start applying
         </button>
       )}
-      <button onClick={() => act(() => send({ type: 'jobright.run' }), 'Jobright import started')}>Import jobs from Jobright</button>
+      <button onClick={() => act(() => send({ type: 'jobright.run' }), 'Reading your Jobright list. Progress is shown at the bottom left of that page.')}>Import jobs from Jobright</button>
       {ref?.jobId && tab?.url && <button onClick={() => act(() => send({ type: 'job.addUrl', url: tab.url! }), 'Job saved')}>Save this job</button>}
       {board && tab?.url && <button onClick={() => act(() => send({ type: 'watch.add', input: tab.url! }), 'Company added to watchlist')}>Watch this company</button>}
-      {tab?.id && !ref && (
+      {tab?.id && (!ref || ref.ats === 'workday') && !onJobright && (
         <button
           onClick={() =>
             act(async () => {

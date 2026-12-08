@@ -92,7 +92,7 @@ export async function jobsOf(profileId: string) {
 /** Jobs of one profile marked applied since local midnight: used for the daily cap. */
 export async function appliedToday(profileId: string) {
   const start = new Date().setHours(0, 0, 0, 0);
-  return (await jobsOf(profileId)).filter((j) => (j.appliedAt ?? 0) >= start).length;
+  return (await jobsOf(profileId)).filter((j) => !j.appliedEarlier && (j.appliedAt ?? 0) >= start).length;
 }
 
 export async function sentToday(profileId: string) {

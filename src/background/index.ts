@@ -1,35 +1,52 @@
-import { jobKey, looseKey, parseAtsUrl } from '../shared/ats';
+import { formUrl, jobKey, looseKey, parseAtsUrl } from '../shared/ats';
 import { appliedToday, db, deleteProfileData, jobsOf, logEvent, patchJob } from '../shared/db';
+import { profileHolds } from '../shared/classify';
 import { resumePatch } from '../shared/profileFill';
-import type { Msg, PageContext, Reply, ResumeFile } from '../shared/messages';
+import { infoFromText } from '../shared/startup';
+import { misfit } from '../shared/target';
+import { BUILD } from '../shared/build';
+import { fillKey, type FillStatus, type Msg, type PageContext, type Reply, type ResumeFile } from '../shared/messages';
 import { aiReady, getActiveProfileId, getProfile, getSettings, removeProfile, saveProfile, scopedId, setActiveProfile } from '../shared/settings';
 import type { Job } from '../shared/types';
 import { parseResume } from './ai';
+import { AUTOPILOT, afterImport, autopilotCheck, autopilotNote, ensureAutopilot, setAutopilot } from './autopilot';
 import { findContacts } from './contacts';
-import { addWatch, checkAllCompanies, fetchPosting, passesFilters, scoreAndStore, upsertJob } from './discovery';
+import { addWatch, checkAllCompanies, fetchPosting, scoreAndStore, upsertJob } from './discovery';
 import { connectGmail } from './gmail';
+import { importFromJobright } from './jobrightTab';
 import { chat } from './llm';
 import { SEND_ALARM, afterApplied, draftFollowUps, draftFor, sendApproved, sendOutreach } from './outreach';
 import { analyze, ensureAnalysis, ensureResume, profileForJobAnswers, resumeFile } from './jobtools';
+import { notify } from './notify';
 import { learnAnswers, planFields } from './plan';
-import { getQueue, jobFinished, onAlarm, onTabRemoved, queueJobForTab, startQueue, stopQueue } from './queue';
+import { getQueue, holdForProfile, jobFinished, onAlarm, onTabLoaded, onTabRemoved, queueJobForTab, startQueue, stopQueue } from './queue';
 
 import { reopenAfterReload, startAutoReload } from './autoreload';
 
 void reopenAfterReload().then(startAutoReload);
 
-/** A desktop notification, so nobody has to watch the bot work. */
-function notify(title: string, message: string) {
-  chrome.notifications?.create({ type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message: message.slice(0, 240) }, () => void chrome.runtime.lastError);
+/** Older versions kept company facts as one line of text in the job's notes. Move them to their own fields, once. */
+async function moveCompanyFacts() {
+  if ((await chrome.storage.local.get('factsMoved')).factsMoved) return;
+  const d = await db();
+  for (const j of await d.getAll('jobs')) {
+    const info = infoFromText(j.notes);
+    if (!j.companyInfo && (info.size || info.founded || info.stage)) await d.put('jobs', { ...j, companyInfo: info, notes: undefined });
+  }
+  await chrome.storage.local.set({ factsMoved: true });
 }
+void moveCompanyFacts();
 
 const WATCH = 'watch-check';
 const DAILY = 'daily';
 
 async function ensureAlarms() {
   const s = await getSettings();
-  await chrome.alarms.create(WATCH, { periodInMinutes: Math.max(30, s.watchIntervalMin) });
+  // Same pace as autopilot. Kept as its own timer so the companies are still read while autopilot is off.
+  const every = Math.max(30, s.jobrightIntervalMin);
+  if ((await chrome.alarms.get(WATCH))?.periodInMinutes !== every) await chrome.alarms.create(WATCH, { periodInMinutes: every });
   if (!(await chrome.alarms.get(DAILY))) await chrome.alarms.create(DAILY, { periodInMinutes: 720, delayInMinutes: 5 });
+  await ensureAutopilot();
 }
 chrome.runtime.onInstalled.addListener((d) => {
   ensureAlarms();
@@ -41,12 +58,19 @@ chrome.storage.onChanged.addListener((c, area) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (a) => {
-  if (a.name === WATCH) await checkAllCompanies();
+  if (a.name === WATCH) {
+    // With autopilot on, its own round reads the companies, then queues what it found.
+    if (!(await getSettings()).autopilot) await checkAllCompanies();
+  }
   else if (a.name === DAILY) await draftFollowUps();
   else if (a.name === SEND_ALARM) await sendApproved();
+  else if (a.name === AUTOPILOT) await autopilotCheck();
   else await onAlarm(a.name);
 });
 chrome.tabs.onRemoved.addListener((id) => void onTabRemoved(id));
+chrome.tabs.onUpdated.addListener((id, info) => {
+  if (info.status === 'complete') void onTabLoaded(id);
+});
 
 /** Find the job a page belongs to: the queue's job for this tab, else by URL. */
 async function jobForPage(url: string, tabId?: number): Promise<{ job?: Job; queued: boolean }> {
@@ -67,6 +91,29 @@ async function ensureJob(url: string, tabId: number | undefined, hint: { title?:
   if (!title || !company) return undefined;
   const { job } = await upsertJob({ profileId: await getActiveProfileId(), source: 'manual', ats: ref?.ats ?? 'other', title, company, url, applyUrl: url, location: posting?.location, description: posting?.description, salary: posting?.salary });
   return job;
+}
+
+/**
+ * Read the stored resume text into the empty parts of a profile. Progress and
+ * result are saved here, not by the page: the answer takes a minute and the
+ * page may be closed or refreshed by then.
+ */
+async function fillProfile(id: string): Promise<string[]> {
+  const status = (s: FillStatus) => chrome.storage.session.set({ [fillKey(id)]: s });
+  await status({ state: 'running', at: Date.now() });
+  try {
+    const { resumeText } = await getProfile(id);
+    if (!resumeText.trim()) throw new Error('There is no resume text to read yet. Upload a PDF or paste the text.');
+    const got = await parseResume(resumeText);
+    const patch = resumePatch(await getProfile(id), got, resumeText);
+    await saveProfile(patch, id);
+    const filled = Object.keys(patch);
+    await status({ state: 'done', at: Date.now(), filled });
+    return filled;
+  } catch (e) {
+    await status({ state: 'error', at: Date.now(), message: (e as Error).message });
+    throw e;
+  }
 }
 
 async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<unknown> {
@@ -106,10 +153,15 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       if (msg.outcome === 'applied') {
         const first = !job.appliedAt;
         await patchJob(job.id, { status: 'applied', appliedAt: job.appliedAt ?? Date.now(), appliedVia: queuedId ? 'sobot' : (job.appliedVia ?? 'manual'), answers: msg.answers ?? job.answers, error: undefined });
-        if (msg.learned) await learnAnswers(msg.learned, profile, !(queuedId && s.applyMode === 'auto'));
+        if (msg.learned) await learnAnswers(msg.learned, profile, !(queuedId && s.applyMode === 'auto'), job.company);
         await logEvent('info', `Applied: ${job.company} / ${job.title}`, job.id);
         if (queuedId) await jobFinished(job.id, true);
         if (first) void afterApplied(job.id);
+      } else if (queuedId && s.applyMode === 'auto' && msg.outcome === 'needs_review' && profileHolds(msg.reason, profileForJobAnswers(profile, job)).length) {
+        // Nothing was submitted and the next form would stop at the same question: the job stays queued and applying waits.
+        const lacking = profileHolds(msg.reason, profileForJobAnswers(profile, job));
+        await patchJob(job.id, { status: 'queued', error: undefined }, `Not applied yet: My profile has no answer for ${lacking.join(', ')}`);
+        await holdForProfile(job.profileId, lacking, tabId);
       } else if (queuedId || job.status === 'new' || job.status === 'queued') {
         await patchJob(job.id, { status: msg.outcome, error: msg.reason, answers: msg.answers ?? job.answers }, msg.reason);
         await logEvent('warn', `${msg.outcome}: ${job.company} / ${job.title}: ${msg.reason ?? ''}`, job.id);
@@ -129,29 +181,35 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       const byId = new Map(all.filter((j) => j.jobrightId).map((j) => [j.jobrightId!, j]));
       const need: string[] = [];
       const click: string[] = [];
+      const left = { role: 0, place: 0, abroad: 0 };
       for (const c of msg.cards) {
         if (!c.title || !c.company) continue;
         const known = byId.get(c.key) ?? all.find((j) => looseKey(j.company, j.title) === looseKey(c.company, c.title));
         if (c.alreadyApplied) {
           // Jobright's own applied list: record it as history.
           if (!known) need.push(c.key);
-          else if (!known.appliedAt) await patchJob(known.id, { status: 'applied', appliedAt: Date.now(), appliedVia: 'jobright', jobrightId: c.key }, 'Listed as applied on Jobright');
+          else if (!known.appliedAt) await patchJob(known.id, { status: c.outcome ?? 'applied', appliedAt: c.appliedOn ?? Date.now(), appliedVia: 'jobright', appliedEarlier: true }, 'Listed as applied on Jobright');
           continue;
         }
-        const passes = passesFilters({ title: c.title, location: c.location, remote: /remote/i.test(c.location ?? '') }, s);
+        const not = misfit({ title: c.title, location: c.location, score: c.score }, s);
+        const passes = !not;
+        if (not && !known) left[not.tag === 'Other role' ? 'role' : not.tag === 'Other country' ? 'abroad' : 'place']++;
         if (!known && passes) need.push(c.key);
         if (c.canAutoApply && passes && budget > 0 && !known?.appliedAt && known?.status !== 'skipped' && known?.status !== 'rejected') {
           click.push(c.key);
           budget--;
         }
       }
-      return { need, click };
+      return { need, click, left };
     }
     case 'jobright.detail': {
       const j = msg.job;
       const pid = await getActiveProfileId();
       const ref = j.applyUrl ? parseAtsUrl(j.applyUrl) : undefined;
-      const { job } = await upsertJob({
+      // Rows of the Applied list may carry no Jobright id; company and title identify those.
+      const hasId = /^[a-z0-9]{16,}$/i.test(j.id);
+      const status = j.applied ? (j.outcome ?? 'applied') : 'new';
+      const { job, created } = await upsertJob({
         profileId: pid,
         source: 'jobright',
         ats: ref?.ats ?? 'other',
@@ -164,14 +222,17 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         applyUrl: j.applyUrl,
         description: j.description,
         postedAt: j.postedAt,
-        status: j.applied ? 'applied' : 'new',
-      });
+        status,
+      }, hasId ? undefined : `jobright:${looseKey(j.company, j.title)}`);
       await patchJob(job.id, {
-        jobrightId: j.id,
+        jobrightId: hasId ? j.id : job.jobrightId,
         score: job.score ?? j.score,
         scoreReason: job.scoreReason ?? j.scoreReason,
-        notes: job.notes ?? j.companyFacts,
-        ...(j.applied && !job.appliedAt ? { status: 'applied' as const, appliedAt: Date.now(), appliedVia: 'jobright' as const } : {}),
+        companyInfo: { ...j.companyInfo, ...job.companyInfo },
+        logo: job.logo ?? j.logo,
+        ...(j.applied && !job.appliedAt ? { status, appliedAt: j.appliedOn ?? Date.now(), appliedVia: 'jobright' as const, appliedEarlier: true } : {}),
+        // Show it in the history on the day it happened, not today.
+        ...(created && j.applied && j.appliedOn ? { statusAt: j.appliedOn, history: [{ at: j.appliedOn, status, note: 'From your Jobright Applied list' }] } : {}),
       });
       return job.id;
     }
@@ -186,32 +247,34 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
     }
     case 'jobright.done':
       await logEvent('info', `Jobright run finished. ${msg.note ?? ''}`);
+      await afterImport(tabId, msg.note);
       return null;
-    case 'jobright.run': {
-      const [tab] = await chrome.tabs.query({ url: '*://*.jobright.ai/*' });
-      if (tab?.id) {
-        await chrome.tabs.update(tab.id, { active: true });
-        await chrome.tabs.sendMessage(tab.id, { type: 'jobright.start' });
-        return tab.id;
-      }
-      // No Jobright tab yet: open one and start once it has loaded.
-      const t = await chrome.tabs.create({ url: 'https://jobright.ai/jobs/recommend', active: true });
-      const onDone = (id: number, info: { status?: string }) => {
-        if (id !== t.id || info.status !== 'complete') return;
-        chrome.tabs.onUpdated.removeListener(onDone);
-        setTimeout(() => chrome.tabs.sendMessage(id, { type: 'jobright.start' }).catch(() => {}), 4000);
-      };
-      chrome.tabs.onUpdated.addListener(onDone);
-      return t.id;
-    }
+    case 'jobright.run':
+      return importFromJobright();
 
     case 'queue.start':
       return startQueue();
     case 'queue.stop':
       await stopQueue('Stopped');
       return getQueue();
-    case 'queue.status':
-      return { ...(await getQueue()), appliedToday: await appliedToday(await getActiveProfileId()) };
+    case 'queue.status': {
+      const pid = await getActiveProfileId();
+      const s = await getSettings(pid);
+      return {
+        ...(await getQueue()),
+        appliedToday: await appliedToday(pid),
+        cap: s.dailyApplyCap,
+        autopilot: s.autopilot,
+        nextCheck: s.autopilot ? (await chrome.alarms.get(AUTOPILOT))?.scheduledTime : undefined,
+        autoNote: (await autopilotNote())?.text,
+      };
+    }
+    case 'autopilot.set':
+      return setAutopilot(msg.on);
+    case 'wait':
+      // A page in a background tab cannot wait by itself: its timers are slowed down.
+      await new Promise((r) => setTimeout(r, Math.min(Math.max(0, msg.ms), 20_000)));
+      return null;
 
     case 'watch.add':
       return addWatch(msg.input, msg.domain);
@@ -242,6 +305,27 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       if (!job) throw new Error('Job not found');
       return resumeFile(await getProfile(job.profileId), job, true);
     }
+    case 'job.open': {
+      const job = await (await db()).get('jobs', msg.id);
+      if (!job) throw new Error('Job not found');
+      const link = job.applyUrl || job.url;
+      const tab = job.formTab !== undefined ? await chrome.tabs.get(job.formTab).catch(() => undefined) : undefined;
+      const host = (u?: string) => {
+        try {
+          return new URL(u ?? '').hostname;
+        } catch {
+          return '';
+        }
+      };
+      // Tab numbers are handed out again after a restart: only a tab that still shows this job's site is the one.
+      if (tab?.id !== undefined && host(tab.url) === host(formUrl(link))) {
+        await chrome.tabs.update(tab.id, { active: true });
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        return 'tab';
+      }
+      await chrome.tabs.create({ url: formUrl(link) });
+      return 'new';
+    }
     case 'profile.resumePdf':
       return resumeFile(await getProfile(msg.id), undefined, true);
     case 'contacts.find':
@@ -254,15 +338,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return sendApproved();
     case 'gmail.connect':
       return connectGmail();
-    case 'profile.fill': {
-      // Saved here, not by the page: the answer takes a minute and the page may be closed by then.
-      const { resumeText } = await getProfile(msg.id);
-      if (!resumeText.trim()) throw new Error('There is no resume text to read yet.');
-      const got = await parseResume(resumeText);
-      const patch = resumePatch(await getProfile(msg.id), got, resumeText);
-      await saveProfile(patch, msg.id);
-      return patch;
-    }
+    case 'profile.fill':
+      return fillProfile(msg.id);
     case 'profile.switch': {
       // The queue works for one profile at a time: stop it before changing who is applying.
       if ((await getQueue()).running) await stopQueue('Stopped: profile changed');
@@ -276,8 +353,13 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       await deleteProfileData(msg.id);
       return null;
     }
+    case 'build':
+      return BUILD;
     case 'llm.test':
       return chat({ system: 'Reply with the single word: ok', user: 'ping' });
+    default:
+      // Never answer "ok" to something this version does not know.
+      throw new Error(`Sobot was updated and needs a reload: open chrome://extensions and press the reload arrow on Sobot. (${(msg as { type: string }).type})`);
   }
 }
 

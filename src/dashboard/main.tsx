@@ -7,7 +7,8 @@ import { Jobs, label } from './Jobs';
 import { ContactsTab, OutreachTab } from './People';
 import { ProfileTab, ProfilesTab } from './Profile';
 import { AnswersTab, LogTab, SettingsTab, WatchTab } from './Setup';
-import { useAction, useData, useProfiles, when, type Data } from './hooks';
+import { ensureFreshBackground, reloadExtension } from './freshBuild';
+import { useAction, useData, useProfiles, useQueue, when, type Data, type QueueInfo } from './hooks';
 
 const TABS = ['overview', 'jobs', 'interviews', 'history', 'outreach', 'contacts', 'watchlist', 'answers', 'profile', 'profiles', 'settings', 'log'] as const;
 type Tab = (typeof TABS)[number];
@@ -21,7 +22,7 @@ const MENU: { group: string; items: { id: Tab; label: string; icon: string; abou
   {
     group: 'Applications',
     items: [
-      { id: 'jobs', label: 'Jobs', icon: 'M4 7h16v12H4zM9 7V5h6v2M4 12h16', about: 'Every job found, with its analysis, resume and status.' },
+      { id: 'jobs', label: 'Jobs', icon: 'M4 7h16v12H4zM9 7V5h6v2M4 12h16', about: 'Click a job to see everything about it on the right.' },
       { id: 'interviews', label: 'Interviews', icon: 'M4 5h16v15H4zM8 3v4M16 3v4M4 10h16', about: 'Upcoming and past interviews, with your notes.' },
       { id: 'history', label: 'History', icon: 'M12 7v5l3 2M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5', about: 'Everything that happened, newest first.' },
     ],
@@ -29,7 +30,7 @@ const MENU: { group: string; items: { id: Tab; label: string; icon: string; abou
   {
     group: 'Outreach',
     items: [
-      { id: 'outreach', label: 'Emails', icon: 'M3 6h18v12H3zM3 7l9 6 9-6', about: 'Drafts wait here for your approval before anything is sent.' },
+      { id: 'outreach', label: 'Emails', icon: 'M3 6h18v12H3zM3 7l9 6 9-6', about: 'Emails to the people who decide on hiring.' },
       { id: 'contacts', label: 'Contacts', icon: 'M16 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M21 19v-1a4 4 0 0 0-3-3.8M16 3.2a3.5 3.5 0 0 1 0 6.6', about: 'People with hiring power at the companies you applied to.' },
     ],
   },
@@ -56,23 +57,54 @@ const Icon = ({ d }: { d: string }) => (
   </svg>
 );
 
-interface QueueInfo {
-  running: boolean;
-  jobId?: string;
-  note?: string;
-  appliedToday: number;
+/** On every page: where you are, today's count, and the two things done most. */
+function TopBar({ title, about, q, data, reload }: { title: string; about: string; q: QueueInfo; data: Data; reload: () => void }) {
+  const { busy, error, run } = useAction(reload);
+  const queued = data.jobs.filter((j) => j.status === 'queued').length;
+  const current = data.jobs.find((j) => j.id === q.jobId);
+  const next = q.nextCheck ? new Date(q.nextCheck).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  const flip = () => {
+    if (!q.autopilot && !confirm(`Turn autopilot on?\n\nSobot will check Jobright by itself, queue the new jobs that pass your rules, fill and submit the applications, and email the contacts it finds, up to ${q.cap ?? 'your limit of'} applications a day. Forms it is not sure about are left for you under "Needs you".\n\nChrome has to stay open. You can turn it off here at any time.`)) return;
+    void run('auto', { type: 'autopilot.set', on: !q.autopilot });
+  };
+  return (
+    <header className="top">
+      <div className="top-title">
+        <h1>{title}</h1>
+        <span>{about}</span>
+      </div>
+      <div className="top-side">
+        <span className="today" title="Applications sent today, out of your daily limit (Settings)">
+          <b>{q.appliedToday}</b>
+          {q.cap ? ` of ${q.cap}` : ''} today
+        </span>
+        <span className={q.running ? 'qstate on' : 'qstate'} title={q.note}>
+          {q.running ? (current ? `Applying to ${current.company}` : 'Applying…') : `${queued} queued${q.autopilot && next ? ` · next check ${next}` : ''}`}
+        </span>
+        <button className={q.autopilot ? 'switch on' : 'switch'} role="switch" aria-checked={!!q.autopilot} disabled={busy === 'auto'} onClick={flip} title={q.autoNote || 'Finds jobs, applies and sends emails without you'}>
+          <i />
+          Autopilot {q.autopilot ? 'on' : 'off'}
+        </button>
+        {q.running ? (
+          <button onClick={() => run('q', { type: 'queue.stop' })}>Stop</button>
+        ) : (
+          <button className="primary" disabled={busy === 'q'} onClick={() => run('q', { type: 'queue.start' })}>
+            Start applying
+          </button>
+        )}
+        <button disabled={busy === 'jr'} onClick={() => run('jr', { type: 'jobright.run' })}>
+          {busy === 'jr' ? 'Opening Jobright…' : 'Import from Jobright'}
+        </button>
+      </div>
+      {error && <p className="top-msg err">{error}</p>}
+
+    </header>
+  );
 }
 
-function Overview({ data, reload, go }: { data: Data; reload: () => void; go: (t: Tab) => void }) {
+function Overview({ data, reload, go, q }: { data: Data; reload: () => void; go: (t: Tab) => void; q: QueueInfo }) {
   const { busy, error, run } = useAction(reload);
-  const [q, setQ] = useState<QueueInfo>({ running: false, appliedToday: 0 });
   const [todo, setTodo] = useState<string[]>([]);
-  useEffect(() => {
-    const tick = () => void chrome.runtime.sendMessage({ type: 'queue.status' }).then((r) => r?.ok && setQ(r.data));
-    tick();
-    const t = setInterval(tick, 2500);
-    return () => clearInterval(t);
-  }, []);
   useEffect(() => {
     void Promise.all([getProfile(), getSettings()]).then(([p, s]) => {
       const t: string[] = [];
@@ -83,7 +115,7 @@ function Overview({ data, reload, go }: { data: Data; reload: () => void; go: (t
       if (gaps.length) t.push(`Profile "${p.label}" is missing: ${gaps.join(', ')} (Profile)`);
       if (!hasResume(p)) t.push('Add work history or upload a resume file, or nothing can be attached to applications (Profile)');
       if (!hasContactKey(s)) t.push('Add a RocketReach or ContactOut key to find contacts (Settings)');
-      if (!s.googleClientId) t.push('Add a Google OAuth client ID to send email (Settings)');
+      if (!s.googleClientId) t.push('Connect Gmail to send email: open Emails and follow the steps there');
       if (chatgptHint && t.length) t.push('Stay signed in to chatgpt.com in this browser: the bot uses it to write answers');
       setTodo(t);
     });
@@ -133,23 +165,14 @@ function Overview({ data, reload, go }: { data: Data; reload: () => void; go: (t
         <div className="bar">
           <div>
             <b>Apply queue: {q.running ? 'running' : 'stopped'}</b>
-            <div className="muted">{current ? `Working on ${current.company} / ${current.title}` : q.note}</div>
+            <div className="muted">{current ? `Working on ${current.company} / ${current.title}` : q.note || 'Start and stop it with the button at the top of any page.'}</div>
+            <div className="muted">
+              <b>Autopilot: {q.autopilot ? 'on' : 'off'}.</b> {q.autopilot ? q.autoNote : 'Turn it on at the top and Sobot finds jobs, applies and sends emails without you.'}
+            </div>
           </div>
-          <span className="inline">
-            {q.running ? (
-              <button onClick={() => run('q', { type: 'queue.stop' })}>Stop</button>
-            ) : (
-              <button className="primary" disabled={busy === 'q'} onClick={() => run('q', { type: 'queue.start' })}>
-                Start applying
-              </button>
-            )}
-            <button disabled={busy === 'jr'} onClick={() => run('jr', { type: 'jobright.run' })}>
-              Import jobs from Jobright
-            </button>
-            <button disabled={busy === 'w'} onClick={() => run('w', { type: 'watch.check' })}>
-              {busy === 'w' ? 'Checking…' : 'Check watchlist'}
-            </button>
-          </span>
+          <button disabled={busy === 'w'} onClick={() => run('w', { type: 'watch.check' })}>
+            {busy === 'w' ? 'Checking…' : 'Check my companies for new jobs'}
+          </button>
         </div>
         {error && <p className="err">{error}</p>}
       </div>
@@ -165,7 +188,7 @@ function Overview({ data, reload, go }: { data: Data; reload: () => void; go: (t
             )}
             {review.map((j) => (
               <li key={j.id}>
-                <a href={j.applyUrl || j.url} target="_blank" rel="noreferrer">
+                <a onClick={() => void run('open', { type: 'job.open', id: j.id })} title="Goes to the tab Sobot left open with the form filled in">
                   {j.company} / {j.title}
                 </a>{' '}
                 <span className="muted">{j.error}</span>
@@ -212,7 +235,10 @@ function App() {
     return TABS.includes(h) ? h : 'overview';
   });
   const { profiles, activeId } = useProfiles();
+  const [stale, setStale] = useState(false);
+  useEffect(() => void ensureFreshBackground().then((ok) => setStale(!ok)), []);
   const [data, reload] = useData(activeId);
+  const q = useQueue();
   const switchTo = async (id: string) => {
     if (id === '+') go('profiles');
     else await send({ type: 'profile.switch', id });
@@ -231,7 +257,7 @@ function App() {
     <>
       <nav>
         <div className="brand">
-          <img src="icons/icon48.png" alt="" width="34" height="34" />
+          <img src="icons/icon.svg" alt="" width="34" height="34" />
           <span>sobot</span>
         </div>
         <label className="who">
@@ -259,11 +285,15 @@ function App() {
         ))}
       </nav>
       <main key={activeId}>
-        <header className="page-head">
-          <h1>{current.label}</h1>
-          <p>{current.about}</p>
-        </header>
-        {tab === 'overview' && <Overview data={data} reload={reload} go={go} />}
+        <TopBar title={current.label} about={current.about} q={q} data={data} reload={reload} />
+        <div className={tab === 'jobs' ? 'page wide' : 'page'}>
+        {stale && (
+          <div className="notice bad stale">
+            <b>Sobot was updated, but Chrome is still running the old version.</b> Nothing will work properly until it is reloaded.{' '}
+            <button onClick={() => void reloadExtension()}>Reload Sobot</button> If this message comes back, open chrome://extensions and turn Sobot off and on.
+          </div>
+        )}
+        {tab === 'overview' && <Overview data={data} reload={reload} go={go} q={q} />}
         {tab === 'jobs' && <Jobs data={data} reload={reload} />}
         {tab === 'interviews' && <InterviewsTab data={data} reload={reload} />}
         {tab === 'history' && <HistoryTab data={data} />}
@@ -275,6 +305,7 @@ function App() {
         {tab === 'profiles' && <ProfilesTab onEdit={() => go('profile')} />}
         {tab === 'settings' && <SettingsTab />}
         {tab === 'log' && <LogTab data={data} />}
+        </div>
       </main>
     </>
   );

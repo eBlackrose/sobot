@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, PDFString, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import type { Profile, TailoredResume } from './types';
 
 /**
@@ -23,6 +23,8 @@ const clean = (s: string | undefined) =>
     .replace(/[^\x20-\x7e\xa1-\xff•]/g, '')
     .trim();
 const short = (u: string) => clean(u).replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+/** Where a click on a contact detail goes. */
+const href = (text: string) => (/^[^@\s]+@[^@\s]+$/.test(text) ? `mailto:${text}` : `https://${text}`);
 
 interface Tight {
   size: number;
@@ -97,19 +99,58 @@ async function draw(p: Profile, r: TailoredResume, t: Tight) {
     });
   };
   const split = (left: string, right: string, font: PDFFont) => {
-    need(lh(t.size) * 2);
-    y -= lh(t.size);
     const r2 = clean(right);
     const rw = reg.widthOfTextAtSize(r2, t.size);
-    const l = wrap(left, font, t.size, W - 2 * M - rw - 10)[0] ?? '';
-    page.drawText(l, { x: M, y, size: t.size, font, color: INK });
-    if (r2) page.drawText(r2, { x: W - M - rw, y, size: t.size, font: reg, color: SOFT });
+    // A long title runs on to a second line; it is never cut.
+    const ls = wrap(left, font, t.size, W - 2 * M - rw - 10);
+    need(lh(t.size) * (ls.length + 1));
+    const top = y - lh(t.size);
+    for (const l of ls.length ? ls : ['']) {
+      y -= lh(t.size);
+      page.drawText(l, { x: M, y, size: t.size, font, color: INK });
+    }
+    if (r2) page.drawText(r2, { x: W - M - rw, y: top, size: t.size, font: reg, color: SOFT });
+  };
+  /** One centred line of contact details; the email and the links can be clicked. */
+  const contact = (parts: { text: string; link?: boolean }[], size: number) => {
+    const gap = '  |  ';
+    const lines: (typeof parts)[] = [[]];
+    const width = (l: typeof parts) => reg.widthOfTextAtSize(l.map((x) => x.text).join(gap), size);
+    for (const part of parts) {
+      if (lines.at(-1)!.length && width([...lines.at(-1)!, part]) > W - 2 * M) lines.push([]);
+      lines.at(-1)!.push(part);
+    }
+    for (const l of lines) {
+      if (!l.length) continue;
+      need(lh(size));
+      y -= lh(size);
+      let x = (W - width(l)) / 2;
+      page.drawText(l.map((p) => p.text).join(gap), { x, y, size, font: reg, color: INK });
+      for (const p of l) {
+        const w = reg.widthOfTextAtSize(p.text, size);
+        if (p.link) {
+          const annot = doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [x, y - 2, x + w, y + size], Border: [0, 0, 0], A: { Type: 'Action', S: 'URI', URI: PDFString.of(href(p.text)) } }));
+          page.node.addAnnot(annot);
+        }
+        x += w + reg.widthOfTextAtSize(gap, size);
+      }
+    }
   };
 
   para(`${p.firstName} ${p.lastName}`, { font: bold, size: 20, center: true });
   if (r.headline) para(r.headline, { size: t.size + 1, center: true, color: SOFT });
   y -= 2;
-  para([p.email, p.phone, [p.city, p.state].filter(Boolean).join(', '), short(p.linkedin), short(p.github), short(p.portfolio)].filter(Boolean).join('  |  '), { size: t.size - 0.5, center: true });
+  contact(
+    [
+      { text: clean(p.email), link: true },
+      { text: clean(p.phone) },
+      { text: clean([p.city, p.state].filter(Boolean).join(', ')) },
+      { text: short(p.linkedin), link: true },
+      { text: short(p.github), link: true },
+      { text: short(p.portfolio), link: true },
+    ].filter((x) => x.text),
+    t.size - 0.5,
+  );
 
   if (r.summary) {
     heading('Summary');

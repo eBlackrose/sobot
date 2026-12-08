@@ -1,4 +1,4 @@
-import { matchOption, norm, questionKey, resolveField } from '../shared/classify';
+import { DECLINE, matchOption, norm, questionKey, resolveField, reusableAnswer } from '../shared/classify';
 import { db, logEvent } from '../shared/db';
 import { hasResume, scopedId } from '../shared/settings';
 import type { FieldIn, FieldPlan } from '../shared/messages';
@@ -10,16 +10,18 @@ const CONSENT = /\b(agree|consent|acknowledge|privacy|terms|certify|confirm|unde
 const COVER = /\bcover ?letter\b/;
 
 /** Map an answer onto the field's options; handles multi-select answers joined by ";". */
-function fitToOptions(f: FieldIn, answer: string): string | undefined {
+export function fitToOptions(f: Pick<FieldIn, 'kind' | 'options' | 'multi'>, answer: string, rule?: string): string | undefined {
+  // A text box has no "decline" to pick, so it gets the words.
+  if (answer === DECLINE && !f.options.length) return HAS_OPTIONS.has(f.kind) ? undefined : 'Prefer not to say';
   if (!HAS_OPTIONS.has(f.kind) || !f.options.length) return answer || undefined;
   if (f.multi) {
     const picks = answer
       .split(/;|\n/)
-      .map((a) => matchOption(f.options, a.trim()))
+      .map((a) => matchOption(f.options, a.trim(), rule))
       .filter((x): x is string => !!x);
     return picks.length ? [...new Set(picks)].join('; ') : undefined;
   }
-  return matchOption(f.options, answer);
+  return matchOption(f.options, answer, rule);
 }
 
 /**
@@ -72,9 +74,9 @@ export async function planFields(job: Partial<Job>, profile: Profile, fields: Fi
       continue;
     }
     if (r.type === 'value') {
-      const v = fitToOptions(f, r.value);
+      const v = fitToOptions(f, r.value, r.rule);
       if (v) put({ ...base, action: 'fill', value: v, source: 'profile', confidence: 1 });
-      else if (r.rule?.startsWith('eeo:')) blockOrSkip('No "decline to answer" option found');
+      else if (r.rule?.startsWith('eeo:')) blockOrSkip('None of the options matches your profile, and none declines to answer');
       else put({ ...base, action: 'block', reason: `None of the options matches your profile answer "${r.value}"`, source: 'skipped', confidence: 0 });
       continue;
     }
@@ -85,7 +87,8 @@ export async function planFields(job: Partial<Job>, profile: Profile, fields: Fi
       continue;
     }
     const mem = await d.get('answers', scopedId(profile.id, questionKey(f.label)));
-    if (mem) {
+    // Rows saved before this rule existed are checked too.
+    if (mem && reusableAnswer(f.label, mem.answer, job.company)) {
       const v = fitToOptions(f, mem.answer);
       if (v) {
         put({ ...base, action: 'fill', value: v, source: 'memory', confidence: mem.source === 'user' ? 1 : 0.85 });
@@ -117,14 +120,13 @@ export async function planFields(job: Partial<Job>, profile: Profile, fields: Fi
   return fields.map((f) => plans.get(f.id)!);
 }
 
-/** Remember what was actually submitted so the same question is free next time. */
-export async function learnAnswers(items: { label: string; value: string; edited: boolean }[], profile: Profile, humanSubmitted: boolean) {
+/** Remember what was actually submitted so the same question is free next time. Answers written for this one company are not kept. */
+export async function learnAnswers(items: { label: string; value: string; edited: boolean }[], profile: Profile, humanSubmitted: boolean, company = '') {
   const d = await db();
   for (const it of items) {
-    if (!it.label || !it.value || it.value.length > 2000) continue;
+    if (!reusableAnswer(it.label, it.value, company)) continue;
     // Anything the profile rules own is not memorised: the profile stays the single source.
     if (resolveField(it.label, 'text', profile).type !== 'unknown') continue;
-    if (COVER.test(norm(it.label))) continue;
     const key = scopedId(profile.id, questionKey(it.label));
     const cur = await d.get('answers', key);
     const source = it.edited || humanSubmitted ? 'user' : 'ai';

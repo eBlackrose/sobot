@@ -7,7 +7,10 @@ import { sendMail } from './gmail';
 
 const uid = () => crypto.randomUUID();
 
-export async function draftFor(jobId: string, contactId: string, step = 0): Promise<Outreach> {
+/** While autopilot is on and outreach is set to send, new drafts are approved at once and sent by the usual sender. */
+export const sendsByItself = (s: Settings) => s.autopilot && s.outreach === 'send' && !!s.googleClientId;
+
+export async function draftFor(jobId: string, contactId: string, step = 0, approved = false): Promise<Outreach> {
   const d = await db();
   const [job, contact] = await Promise.all([d.get('jobs', jobId), d.get('contacts', contactId)]);
   if (!job || !contact) throw new Error('Job or contact not found');
@@ -24,7 +27,7 @@ export async function draftFor(jobId: string, contactId: string, step = 0): Prom
     to: contact.email,
     subject: step > 0 && prior ? `Re: ${prior.subject.replace(/^(re:\s*)+/i, '')}` : subject,
     body,
-    status: 'draft',
+    status: approved ? 'approved' : 'draft',
     createdAt: Date.now(),
     step,
     gmailThreadId: step > 0 ? prior?.gmailThreadId : undefined,
@@ -38,17 +41,17 @@ export async function afterApplied(jobId: string) {
   const job = await (await db()).get('jobs', jobId);
   if (!job) return;
   const s = await getSettings(job.profileId);
-  if (!s.autoFindContacts || !hasContactKey(s)) return;
+  if (s.outreach === 'off' || !hasContactKey(s)) return;
   try {
     const contacts = await findContacts(jobId);
-    if (!s.autoDraftOutreach) return;
     const d = await db();
     for (const c of contacts.sort((a, b) => a.rank - b.rank).slice(0, s.contactsPerCompany)) {
       if (!c.email || c.emailStatus === 'invalid' || c.doNotContact) continue;
       const existing = await d.getAllFromIndex('outreach', 'contactId', c.id);
       if (existing.length) continue; // one thread per person, even across several roles
-      await draftFor(jobId, c.id);
+      await draftFor(jobId, c.id, 0, sendsByItself(s));
     }
+    if (sendsByItself(s)) await sendApproved();
   } catch (e) {
     await logEvent('warn', `Contact search failed: ${(e as Error).message}`, jobId);
   }
@@ -114,7 +117,8 @@ export async function sendApproved(): Promise<string> {
     const s = await getSettings(pid);
     const mine = approved.filter((o) => o.profileId === pid).sort((a, b) => a.createdAt - b.createdAt);
     let line: string;
-    if (!inSendWindow(s)) line = `${mine.length} waiting: emails go out on weekdays between 8:00 and 18:00.`;
+    if (s.outreach === 'off') line = `${mine.length} waiting: outreach is off. Turn it on at the top of the Emails page to send them.`;
+    else if (!inSendWindow(s)) line = `${mine.length} waiting: emails go out on weekdays between 8:00 and 18:00.`;
     else {
       const all = (await d.getAll('outreach')).filter((o) => o.profileId === pid && o.sentAt);
       const cap = capFor(s, Math.min(...all.map((o) => o.sentAt!)) || undefined);
@@ -124,9 +128,9 @@ export async function sendApproved(): Promise<string> {
       else {
         const o = mine[0];
         const contact = await d.get('contacts', o.contactId);
-        if (!s.emailSendRisky && contact && contact.emailStatus !== 'verified') {
+        if (!s.emailSendRisky && !o.anyway && contact && contact.emailStatus !== 'verified') {
           // An unverified address that bounces counts against the sender: hold it for the user.
-          await d.put('outreach', { ...o, status: 'draft', error: `Not sent: ${o.to} could not be verified (${contact.emailStatus ?? 'unknown'}). Bounces hurt your sending address. Allow unverified addresses in Settings to send anyway.` });
+          await d.put('outreach', { ...o, status: 'draft', error: `Not sent: ${o.to} could not be verified (${contact.emailStatus ?? 'unknown'}). Bounces hurt your sending address. Press "Approve anyway" to send this one, or allow unverified addresses in Settings for all of them.` });
           line = `${mine.length - 1} waiting. One held back: unverified address.`;
           sentOne = true; // move on after the usual wait
         } else {
@@ -167,24 +171,28 @@ export async function sendApproved(): Promise<string> {
 export async function draftFollowUps() {
   const d = await db();
   const all = await d.getAll('outreach');
-  const days = new Map<string, number>();
+  const prefs = new Map<string, Settings>();
   let n = 0;
+  let auto = 0;
   for (const o of all) {
     if (o.status !== 'sent' || o.step !== 0) continue;
-    if (!days.has(o.profileId)) days.set(o.profileId, (await getSettings(o.profileId)).followUpDays);
-    const wait = days.get(o.profileId)!;
-    if (!wait || (o.sentAt ?? Infinity) > Date.now() - wait * 86_400_000) continue;
+    if (!prefs.has(o.profileId)) prefs.set(o.profileId, await getSettings(o.profileId));
+    const s = prefs.get(o.profileId)!;
+    const wait = s.followUpDays;
+    if (s.outreach === 'off' || !wait || (o.sentAt ?? Infinity) > Date.now() - wait * 86_400_000) continue;
     const thread = all.filter((x) => x.contactId === o.contactId);
     if (thread.some((x) => x.step > 0 || x.status === 'replied')) continue;
     const job = await d.get('jobs', o.jobId);
     if (!job || ['rejected', 'interview', 'offer'].includes(job.status)) continue;
     try {
-      await draftFor(o.jobId, o.contactId, 1);
+      await draftFor(o.jobId, o.contactId, 1, sendsByItself(s));
       n++;
+      if (sendsByItself(s)) auto++;
     } catch (e) {
       await logEvent('warn', `Follow-up draft failed: ${(e as Error).message}`, o.jobId);
     }
   }
-  if (n) await logEvent('info', `Drafted ${n} follow-up email(s) for review`);
+  if (n) await logEvent('info', `Drafted ${n} follow-up email(s)${auto ? `, ${auto} sent by autopilot` : ' for review'}`);
+  if (auto) await sendApproved();
   return n;
 }

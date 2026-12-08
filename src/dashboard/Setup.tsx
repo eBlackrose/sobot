@@ -1,19 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
+import { reusableAnswer } from '../shared/classify';
 import { db, exportAll, importAll } from '../shared/db';
 import { send } from '../shared/messages';
-import { DEFAULT_SETTINGS, getProfile, getSettings, saveSettings } from '../shared/settings';
+import { DEFAULT_SETTINGS, exportSetup, getProfile, getSettings, importSetup, saveSettings } from '../shared/settings';
+import { TONE } from '../shared/options';
 import type { Settings } from '../shared/types';
+import { Field, Pick, Tags } from './Inputs';
+import { OutreachMode } from './People';
 import { ago, useAction, type Data } from './hooks';
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
-    </label>
-  );
-}
 
 export function SettingsTab() {
   const [s, setS] = useState<Settings>(DEFAULT_SETTINGS);
@@ -31,6 +25,11 @@ export function SettingsTab() {
       <input type={type} value={s[k] as string | number} onChange={(e) => up({ [k]: type === 'number' ? Number(e.target.value) : e.target.value } as Partial<Settings>)} />
     </Field>
   );
+  const tags = (k: 'titleInclude' | 'titleExclude' | 'contactTitles', label: string, hint: string, placeholder: string) => (
+    <Field label={label} hint={hint} wide group>
+      <Tags label={label} value={s[k]} placeholder={placeholder} onChange={(v) => up({ [k]: v })} />
+    </Field>
+  );
   const check = (k: keyof Settings, label: string) => (
     <label className="check">
       <input type="checkbox" checked={s[k] as boolean} onChange={(e) => up({ [k]: e.target.checked } as Partial<Settings>)} /> {label}
@@ -38,14 +37,20 @@ export function SettingsTab() {
   );
   const exportData = async () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(await exportAll(), null, 1)], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...(await exportAll()), setup: await exportSetup() }, null, 1)], { type: 'application/json' }));
     a.download = `sobot-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
   };
   const importData = async (f?: File) => {
     if (!f) return;
-    await importAll(JSON.parse(await f.text()));
-    setMsg('Backup imported');
+    try {
+      const data = JSON.parse(await f.text());
+      const people = await importSetup(data.setup);
+      await importAll(data);
+      setMsg(`Backup imported${people ? `, with ${people} profile(s)` : ''}. API keys are not part of a backup: add them again above if this is a new computer.`);
+    } catch {
+      setMsg('That file could not be read as a Sobot backup. Choose the .json file that "Export all data" saved.');
+    }
   };
 
   return (
@@ -83,7 +88,7 @@ export function SettingsTab() {
         {text('contactoutKey', 'ContactOut API key', 'Fills in when RocketReach has no usable work email', 'password')}
         {text('apolloKey', 'Apollo API key (optional)', 'People search needs a master key', 'password')}
         {text('hunterKey', 'Hunter API key (optional)', undefined, 'password')}
-        {text('googleClientId', 'Google OAuth client ID (for Gmail)', `Type "Web application", redirect URI: ${chrome.identity.getRedirectURL()}`)}
+        {text('googleClientId', 'Google client ID (for Gmail)', 'The Emails page shows how to get one, step by step')}
       </div>
       <p className="inline">
         <button disabled={busy === 'llm'} onClick={() => run('llm', { type: 'llm.test' }).then((r) => r && setMsg(`AI engine works (replied "${String(r).slice(0, 20)}")`))}>
@@ -96,47 +101,70 @@ export function SettingsTab() {
       </p>
       {error && <p className="err">{error}</p>}
 
+      <h3>Autopilot</h3>
+      <p className="muted">With autopilot on, Sobot checks Jobright and the job boards of your companies by itself, queues the new jobs that pass your rules, applies and submits. A job is queued only when it is remote, its title fits the target role, its form is one Sobot fills by itself, its fit is at or above your minimum fit score, and it is not from a staffing agency or a company over your startup limits. Chrome has to stay open.</p>
+      <p className="muted">
+        Autopilot is <b>{s.autopilot ? 'on' : 'off'}</b>. Turn it on and off with the switch at the top of every page.
+      </p>
+      <div className="grid">{text('jobrightIntervalMin', 'Look for new jobs every (minutes, at least 10)', 'New postings get the most attention in their first day, so a short wait pays off', 'number')}</div>
+      {check('autoApplyUnknown', 'Also apply when the company size or founding year is unknown (never when one is over your limit)')}
+
       <h3>Applying</h3>
       <div className="grid">
-        <Field label="Mode" hint="Review: the bot fills, you press Submit. Auto: the bot submits when nothing needs you.">
+        <Field label="Mode" hint={s.autopilot ? 'Autopilot is on, so Sobot submits by itself whatever is chosen here.' : 'Review: the bot fills, you press Submit. Auto: the bot submits when nothing needs you.'}>
           <select value={s.applyMode} onChange={(e) => up({ applyMode: e.target.value as Settings['applyMode'] })}>
             <option value="review">Review before submit</option>
             <option value="auto">Fully automatic</option>
           </select>
         </Field>
-        {text('autoSubmitMinConfidence', 'Auto-submit minimum AI confidence (0-1)', undefined, 'number')}
+        <Field label="How sure the AI must be to submit" hint="Below this, the form waits for you">
+          <Pick
+            value={String(s.autoSubmitMinConfidence)}
+            empty={null}
+            choices={[
+              { value: '0.7', label: 'Relaxed: fewer forms wait for you' },
+              { value: '0.8', label: 'Normal' },
+              { value: '0.9', label: 'Strict: more forms wait for you' },
+            ]}
+            onChange={(v) => up({ autoSubmitMinConfidence: Number(v) })}
+          />
+        </Field>
         {text('dailyApplyCap', 'Max applications per day', undefined, 'number')}
         {text('applyDelaySec', 'Seconds between applications (min 30)', undefined, 'number')}
       </div>
       {check('tailorResume', 'Write a resume for each job and upload that (needs the work history in the profile). Off = always upload the uploaded resume file.')}
 
       <h3>Job filters for {who}</h3>
-      <p className="muted">These, and the email signature below, are saved per profile.</p>
+      <p className="muted">Only remote jobs whose title fits the target role are collected. The target role is in My profile. These filters, the outreach switch and the email signature are saved per profile.</p>
+      {tags('titleExclude', 'Skip titles containing', 'These win over everything else', 'e.g. intern, director')}
+      {tags('titleInclude', 'Also accept titles containing', 'Besides the titles that belong to the target role', 'e.g. solutions engineer')}
       <div className="grid">
-        {text('titleInclude', 'Title must contain one of', 'Comma separated, e.g. engineer, developer')}
-        {text('titleExclude', 'Skip titles containing')}
-        {text('locationInclude', 'Locations', 'Comma separated; remote jobs always pass')}
         {text('minScore', 'Minimum fit score to suggest (0-100)', undefined, 'number')}
-        {text('watchIntervalMin', 'Check watchlist every (minutes)', undefined, 'number')}
-      </div>
-      {check('remoteOnly', 'Remote jobs only')}
-
-      <h3>Jobright</h3>
-      <div className="grid">
-        {text('jobrightPerRun', 'Max auto-apply clicks per run', undefined, 'number')}
-        {text('jobrightApplyPattern', 'Auto-apply button text (regex)', 'Only a button matching this is ever clicked. "Apply with Autofill" is never clicked: it just opens the employer page.')}
-        {text('jobrightCardSelector', 'Job card CSS selector (optional)', 'Only if the built-in detection misses jobs')}
       </div>
 
-      <h3>Contacts and outreach</h3>
+      <h3>What counts as a startup for {who}</h3>
+      <p className="muted">New jobs at companies over these limits, and jobs posted by staffing agencies, are kept apart under "Filtered out" on the Jobs page and are never queued with the rest.</p>
       <div className="grid">
-        {text('contactTitles', 'Who to contact, in priority order')}
+        {text('startupMaxSize', 'At most this many people', undefined, 'number')}
+        {text('startupMaxAge', 'Founded at most this many years ago', undefined, 'number')}
+      </div>
+
+      <h3>Contacts and outreach for {who}</h3>
+      <Field label="Outreach" group>
+        <OutreachMode s={s} onChange={(outreach) => up({ outreach })} />
+      </Field>
+      {s.outreach !== 'off' && (
+      <>
+      {tags('contactTitles', 'Who to contact', 'The first one is looked for first', 'e.g. CTO')}
+      <div className="grid">
         {text('contactsPerCompany', 'Contacts per company', 'Each costs one RocketReach export or Apollo credit', 'number')}
         {text('dailyEmailCap', 'Max emails per day, per person', 'Keep it low: 10-20 personal emails a day looks like a person, 100 looks like a campaign', 'number')}
         {text('emailGapMinMin', 'Shortest wait between emails (minutes)', undefined, 'number')}
         {text('emailGapMaxMin', 'Longest wait between emails (minutes)', undefined, 'number')}
         {text('followUpDays', 'Draft a follow-up after (days, 0 = never)', undefined, 'number')}
-        {text('outreachTone', 'Email tone')}
+        <Field label="Email tone">
+          <Pick value={s.outreachTone} choices={TONE} empty={null} onChange={(v) => up({ outreachTone: v })} />
+        </Field>
       </div>
       <Field label="Email signature" hint="Empty = name, LinkedIn and phone from your profile">
         <textarea rows={3} value={s.senderSignature} onChange={(e) => up({ senderSignature: e.target.value })} />
@@ -144,10 +172,21 @@ export function SettingsTab() {
       {check('emailWarmup', 'Start new addresses slowly: 5 a day in the first week, 10 in the second, then the full limit')}
       {check('emailBusinessHours', 'Send only on weekdays between 8:00 and 18:00')}
       {check('emailSendRisky', 'Also send to addresses that could not be verified (bounces hurt your sending address)')}
-      {check('autoFindContacts', 'Find contacts automatically after each application')}
-      {check('autoDraftOutreach', 'Draft outreach emails automatically (they always wait for your approval)')}
+      </>
+      )}
+
+      <details>
+        <summary>Advanced: Jobright page</summary>
+        <p className="muted">Leave these alone unless an import misses jobs.</p>
+        <div className="grid">
+          {text('jobrightPerRun', 'Max auto-apply clicks per run', undefined, 'number')}
+          {text('jobrightApplyPattern', 'Auto-apply button text (pattern)', 'Only a button matching this is ever clicked. "Apply with Autofill" is never clicked: it just opens the employer page.')}
+          {text('jobrightCardSelector', 'Job card selector (optional)', 'Only if the built-in detection misses jobs')}
+        </div>
+      </details>
 
       <h3>Backup</h3>
+      <p className="muted">Everything is kept in this browser's own database on this computer; nothing is stored on a server. The backup file holds the profiles, settings, jobs, contacts, emails and saved answers, without the API keys. Save one now and then, and before moving to another computer.</p>
       <p className="inline">
         <button onClick={exportData}>Export all data</button>
         <label className="filebtn">
@@ -238,7 +277,7 @@ export function AnswersTab({ data, reload }: { data: Data; reload: () => void })
   };
   return (
     <section>
-      <p className="muted">Every question the bot has answered. Edit an answer and it becomes yours: it is reused word for word and the AI never overrides it.</p>
+      <p className="muted">Short answers the bot reuses on the next form, such as years of experience or how you heard about the job. Edit an answer and it becomes yours: it is reused word for word and the AI never overrides it. Answers written for one company ("why do you want to work here") are written again for each job, and questions about work authorization, sponsorship and salary are answered only from My profile, so neither is kept here.</p>
       <table>
         <thead>
           <tr>
@@ -249,7 +288,8 @@ export function AnswersTab({ data, reload }: { data: Data; reload: () => void })
           </tr>
         </thead>
         <tbody>
-          {[...data.answers]
+          {data.answers
+            .filter((a) => reusableAnswer(a.question, a.answer))
             .sort((a, b) => b.updatedAt - a.updatedAt)
             .map((a) => (
               <tr key={a.key}>

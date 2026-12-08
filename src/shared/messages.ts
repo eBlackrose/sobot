@@ -53,6 +53,9 @@ export interface JobrightCard {
   url: string;
   canAutoApply: boolean;
   alreadyApplied: boolean;
+  /** From the Applied list: when, and what came of it. */
+  appliedOn?: number;
+  outcome?: 'interview' | 'offer' | 'rejected';
 }
 
 export type Msg =
@@ -68,6 +71,10 @@ export type Msg =
   | { type: 'queue.stop' }
   | { type: 'queue.status' }
   | { type: 'jobright.run' }
+  /** Turn autopilot on or off; turning it on checks for jobs at once. */
+  | { type: 'autopilot.set'; on: boolean }
+  /** A page in a background tab asks the background to do its waiting: timers there are slowed down. */
+  | { type: 'wait'; ms: number }
   | { type: 'watch.add'; input: string; domain?: string }
   | { type: 'watch.check' }
   | { type: 'job.addUrl'; url: string }
@@ -75,6 +82,8 @@ export type Msg =
   | { type: 'job.analyze'; id: string }
   | { type: 'job.resume'; id: string; fresh?: boolean }
   | { type: 'job.resumePdf'; id: string }
+  /** Bring the person to this job's form: the tab the bot left open if it is still there, else a new one. */
+  | { type: 'job.open'; id: string }
   | { type: 'profile.resumePdf'; id: string }
   | { type: 'contacts.find'; jobId: string }
   | { type: 'outreach.draft'; jobId: string; contactId: string }
@@ -84,7 +93,13 @@ export type Msg =
   | { type: 'profile.fill'; id: string }
   | { type: 'profile.switch'; id: string }
   | { type: 'profile.delete'; id: string }
+  /** Which build the background is running. */
+  | { type: 'build' }
   | { type: 'llm.test' };
+
+/** Progress of reading a resume into a profile, kept in storage.session under fillKey(id). */
+export type FillStatus = { at: number } & ({ state: 'running' } | { state: 'done'; filled: string[] } | { state: 'error'; message: string });
+export const fillKey = (profileId: string) => `fill:${profileId}`;
 
 export type Reply<T = unknown> = { ok: true; data: T } | { ok: false; error: string };
 

@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { db } from '../shared/db';
-import { send, type ResumeFile } from '../shared/messages';
+import { fillKey, send, type FillStatus, type ResumeFile } from '../shared/messages';
 import { EMPTY_PROFILE, createProfile, getActiveProfileId, getProfile, listProfiles, profileCompleteness, profileGaps, saveProfile } from '../shared/settings';
 import type { Education, Profile, Project, WorkRole } from '../shared/types';
-import { useAction } from './hooks';
+import { quickFacts, resumePatch } from '../shared/profileFill';
+import { AUTHORIZATION, COUNTRY, CURRENCY, DEGREE, DISABILITY, EMPLOYMENT, GENDER, HISPANIC, NOTICE, PRONOUNS, RACE, SENIORITY, START, STATE, TIMEZONE, VETERAN, type Choice } from '../shared/options';
+import { money } from '../shared/salary';
+import { TARGETS } from '../shared/target';
+import { Field as F, MonthYear, Pick, PickOrDate, SkillGroups, Tags, thisMonth, years } from './Inputs';
+import { SkillGaps } from './SkillGaps';
+import { useAction, useSession } from './hooks';
 import { pdfText } from './pdfText';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -18,16 +24,6 @@ export function downloadFile(f: ResumeFile) {
   a.download = f.name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-}
-
-function F({ label, hint, wide, children }: { label: string; hint?: string; wide?: boolean; children: ReactNode }) {
-  return (
-    <label className={wide ? 'field wide' : 'field'}>
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
-    </label>
-  );
 }
 
 function Section({ id, title, hint, children, action }: { id: string; title: string; hint?: string; children: ReactNode; action?: ReactNode }) {
@@ -87,6 +83,8 @@ const YN = ({ value, onChange }: { value: string; onChange: (v: '' | 'yes' | 'no
   </select>
 );
 
+const YEARS = years(new Date().getFullYear() + 6, 1965);
+
 const NAV: [string, string][] = [
   ['resume', 'Upload resume'],
   ['basics', 'Basics'],
@@ -108,7 +106,13 @@ export function ProfileTab() {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const latest = useRef<Profile>(undefined);
   const { busy, error, run } = useAction();
+  const reading = useAction();
   const [note, setNote] = useState('');
+  const stored = useSession<FillStatus>(p ? fillKey(p.id) : '');
+  // A worker that was stopped half-way never reports back; do not show it as running forever.
+  const status = stored?.state === 'running' && Date.now() - stored.at > 20 * 60_000 ? undefined : stored;
+  const gptStep = useSession<string>('gptStep');
+  const mounted = useRef(Date.now());
   useEffect(() => void getProfile().then(setP), []);
   // Save shortly after the last change, and at once when leaving the page.
   const flush = () => {
@@ -118,37 +122,57 @@ export function ProfileTab() {
     return saveProfile(cur, cur.id).then(() => setState('saved'));
   };
   useEffect(() => () => void flush(), []);
+  // The background finished reading the resume: take over what it filled in, keeping anything typed meanwhile.
+  const doneAt = status?.state === 'done' ? status.at : 0;
+  useEffect(() => {
+    if (!doneAt || doneAt < mounted.current || status?.state !== 'done' || !p) return;
+    void getProfile(p.id).then((saved) => {
+      const cur = latest.current ?? p;
+      const keep = status.filled.filter((k) => k === 'label' || !(cur[k as keyof Profile] as unknown[] | string)?.length);
+      up(Object.fromEntries(keep.map((k) => [k, saved[k as keyof Profile]])) as Partial<Profile>, true);
+    });
+  }, [doneAt]);
   if (!p) return <p className="muted">Loading…</p>;
 
-  const up = (patch: Partial<Profile>, onLatest = false) => {
-    const next = { ...(onLatest ? (latest.current ?? p) : p), ...patch };
+  function up(patch: Partial<Profile>, onLatest = false) {
+    const next = { ...((onLatest && latest.current) || p), ...patch } as Profile;
     setP(next);
     latest.current = next;
     setState('saving');
     clearTimeout(timer.current);
     timer.current = setTimeout(flush, 500);
-  };
-  const text = (k: keyof Profile, label: string, hint?: string, placeholder?: string) => (
+  }
+  const text = (k: keyof Profile, label: string, hint?: string, placeholder?: string, type = 'text') => (
     <F label={label} hint={hint}>
-      <input value={p[k] as string} placeholder={placeholder} onChange={(e) => up({ [k]: e.target.value } as Partial<Profile>)} />
+      <input type={type} value={p[k] as string} placeholder={placeholder && `e.g. ${placeholder}`} onChange={(e) => up({ [k]: e.target.value } as Partial<Profile>)} />
     </F>
   );
+  const pick = (k: keyof Profile, label: string, choices: readonly Choice[], empty?: string, hint?: string) => (
+    <F label={label} hint={hint}>
+      <Pick value={p[k] as string} choices={choices} empty={empty} onChange={(v) => up({ [k]: v } as Partial<Profile>)} />
+    </F>
+  );
+  /** Amounts are kept as typed long ago ("170k") until changed here. */
+  const amount = (k: 'salaryFloor' | 'salaryTarget', label: string, hint: string, example: number) => (
+    <F label={label} hint={hint}>
+      <input type="number" min={0} step={1000} value={money(p[k]) || ''} placeholder={`e.g. ${example}`} onChange={(e) => up({ [k]: e.target.value })} />
+    </F>
+  );
+  const decline = 'Decline to answer';
+  const inUs = !p.country || p.country === 'United States';
   const area = (k: keyof Profile, label: string, rows: number, hint?: string, placeholder?: string) => (
     <F label={label} hint={hint} wide>
-      <textarea rows={rows} value={p[k] as string} placeholder={placeholder} onChange={(e) => up({ [k]: e.target.value } as Partial<Profile>)} />
+      <textarea rows={rows} value={p[k] as string} placeholder={placeholder && `e.g. ${placeholder}`} onChange={(e) => up({ [k]: e.target.value } as Partial<Profile>)} />
     </F>
   );
-  /** Fill the empty parts of the profile from its resume text. The background saves the result itself. */
+  /** Fill the empty parts of the profile from its resume: contact details at once, the rest by the AI in the background. */
   const fill = async () => {
+    setNote('');
+    const cur = latest.current ?? p;
+    up(resumePatch(cur, quickFacts(cur.resumeText), cur.resumeText), true);
     // The background reads the stored profile, so store the newest edits first.
     await flush();
-    const patch = await run('parse', { type: 'profile.fill', id: p.id } as const) as Partial<Profile> | undefined;
-    if (!patch) return;
-    // Show it here too, keeping whatever was typed while the resume was being read.
-    const cur = latest.current ?? p;
-    up(Object.fromEntries(Object.entries(patch).filter(([k]) => k === 'label' || !(cur[k as keyof Profile] as unknown[] | string)?.length)) as Partial<Profile>, true);
-    const n = Object.keys(patch).length;
-    setNote(n ? `Filled ${n} fields from the resume. Check them below${patch.authorizedToWork ? ', especially Work authorization (taken from "U.S. citizen" on the resume)' : ''}, then add salary and target roles.` : 'Nothing new to fill: those sections already have content.');
+    await reading.run('fill', { type: 'profile.fill', id: p.id });
   };
   const onFile = async (f?: File) => {
     if (!f) return;
@@ -173,11 +197,12 @@ export function ProfileTab() {
       up(file, true);
       return setNote('File saved, but no text could be read from it (it may be a scan). Paste the resume text below, then press the button.');
     }
-    // Build on the newest state: the user may have typed while the file was being read.
-    const now = latest.current ?? p;
-    up({ ...file, resumeText: now.resumeText.trim() ? now.resumeText : text }, true);
+    up({ ...file, resumeText: text }, true);
     await fill();
   };
+  const isReading = reading.busy === 'fill' || status?.state === 'running';
+  const readError = isReading ? '' : reading.error || (status?.state === 'error' ? status.message : '');
+  const unread = !!p.resumeText.trim() && !p.work.length;
   const gaps = profileGaps(p);
   const pct = profileCompleteness(p);
 
@@ -226,16 +251,33 @@ export function ProfileTab() {
           <F label="Resume file" hint={p.resumeFileName ? `Current: ${p.resumeFileName}` : 'PDF works best'}>
             <input type="file" accept=".pdf,.doc,.docx" onChange={(e) => void onFile(e.target.files?.[0])} />
           </F>
-          {((note && !error) || busy === 'parse') && <p className={busy === 'parse' ? 'notice' : 'notice ok'}>{busy === 'parse' ? 'Reading the resume and filling in the profile. With ChatGPT this takes a minute or two; its tab may come to the front for a moment…' : note}</p>}
-          <details open={!p.resumeFileName && !p.resumeText}>
-            <summary>Or paste the resume as text</summary>
-            {area('resumeText', 'Resume text', 8)}
-            <p className="inline">
-              <button className="primary" disabled={!p.resumeText.trim() || busy === 'parse'} onClick={() => void fill()}>
-                {busy === 'parse' ? 'Reading the resume…' : 'Fill empty sections from this text'}
+          {isReading ? (
+            <div className="notice">
+              <b>Reading your resume…</b> {gptStep ? `${gptStep}. ` : ''}This takes one to three minutes. You can leave this page; the result is saved by itself.
+            </div>
+          ) : readError ? (
+            <div className="notice bad">
+              <b>The resume could not be read completely.</b> {readError}
+            </div>
+          ) : note ? (
+            <div className="notice">{note}</div>
+          ) : status?.state === 'done' ? (
+            <div className="notice ok">
+              <b>Your profile is filled in from the resume.</b> Check the sections below{status.filled.includes('authorizedToWork') || p.workAuthorization ? ', especially Work authorization' : ''}, then choose the target role and add the salary.
+            </div>
+          ) : unread ? (
+            <div className="notice">Your resume is uploaded, but the profile has not been filled in from it yet.</div>
+          ) : null}
+          {!!p.resumeText.trim() && (
+            <p>
+              <button className={unread || readError ? 'primary' : ''} disabled={isReading} onClick={() => void fill()}>
+                {isReading ? 'Reading…' : readError ? 'Try again' : unread ? 'Fill in my profile from this resume' : 'Read the resume again (fills empty sections only)'}
               </button>
-              <span className="muted">{p.resumeText.trim() ? 'Fills only what is still empty.' : 'Upload a PDF above or paste the text first.'}</span>
             </p>
+          )}
+          <details open={!p.resumeFileName && !p.resumeText}>
+            <summary>{p.resumeText ? 'See or edit the resume text' : 'Or paste the resume as text'}</summary>
+            {area('resumeText', 'Resume text', 8)}
           </details>
           {area('extraFacts', 'Extra facts for the AI', 3, 'Anything else true and useful: why startups, what you want, constraints, achievements that fit no role below.')}
         </Section>
@@ -245,46 +287,56 @@ export function ProfileTab() {
             {text('firstName', 'First name')}
             {text('lastName', 'Last name')}
             {text('preferredName', 'Preferred name')}
-            {text('pronouns', 'Pronouns')}
-            {text('email', 'Email', 'Outreach emails are sent from this Gmail account')}
-            {text('phone', 'Phone', 'Include the country code', '+1 512 555 0100')}
-            {text('address', 'Street address')}
+            {pick('pronouns', 'Pronouns', PRONOUNS, 'Leave out')}
+            {text('email', 'Email', 'Outreach emails are sent from this Gmail account', undefined, 'email')}
+            {text('phone', 'Phone', 'Include the country code', '+1 512 555 0100', 'tel')}
+            {pick('country', 'Country', COUNTRY)}
+            {inUs ? pick('state', 'State', STATE) : text('state', 'State / province')}
             {text('city', 'City')}
-            {text('state', 'State / province')}
+            {text('address', 'Street address')}
             {text('postalCode', 'Postal code')}
-            {text('country', 'Country')}
-            {text('timezone', 'Time zone', undefined, 'US Central (UTC-6)')}
-            {text('linkedin', 'LinkedIn URL')}
-            {text('github', 'GitHub URL')}
-            {text('portfolio', 'Website / portfolio')}
+            {pick('timezone', 'Time zone', TIMEZONE)}
+            {text('linkedin', 'LinkedIn URL', undefined, 'https://linkedin.com/in/ada', 'url')}
+            {text('github', 'GitHub URL', undefined, 'https://github.com/ada', 'url')}
+            {text('portfolio', 'Website / portfolio', undefined, undefined, 'url')}
             {text('twitter', 'X / Twitter')}
           </div>
         </Section>
 
-        <Section id="target" title="Target and salary" hint="What this person is going for. The salary figure sent with each application is worked out per job from these two numbers and the job itself, and is never below the floor.">
+        <Section id="target" title="Target and salary" hint="What this person is going for. Only remote jobs are collected. The salary figure sent with each application is worked out per job from these two numbers and the job itself, and is never below the floor.">
           <div className="grid">
-            {text('targetTitles', 'Target roles', 'Comma separated', 'Senior Backend Engineer, Staff Engineer')}
-            <F label="Level">
-              <select value={p.seniority} onChange={(e) => up({ seniority: e.target.value })}>
-                {['', 'Intern', 'Junior', 'Mid', 'Senior', 'Staff', 'Principal', 'Manager'].map((x) => (
-                  <option key={x} value={x}>
-                    {x || 'Select…'}
-                  </option>
-                ))}
-              </select>
+            <F label="Target role" hint="Decides which jobs are collected and what each resume puts first">
+              <Pick value={p.prefs.target ?? ''} choices={Object.entries(TARGETS).map(([value, t]) => ({ value, label: t.label }))} onChange={(v) => up({ prefs: { ...p.prefs, target: v as keyof typeof TARGETS | '' } })} />
             </F>
-            {text('yearsOfExperience', 'Years of experience')}
+            {pick('seniority', 'Level', SENIORITY)}
+            <F label="Years of experience">
+              <input type="number" min={0} max={60} value={p.yearsOfExperience.match(/\d+/)?.[0] ?? ''} onChange={(e) => up({ yearsOfExperience: e.target.value })} />
+            </F>
             {text('currentTitle', 'Current title')}
             {text('currentCompany', 'Current company')}
-            {text('salaryFloor', 'Salary floor (per year)', 'The lowest figure the bot will ever answer', '140000')}
-            {text('salaryTarget', 'Salary target (per year)', 'What you want at a typical company', '170000')}
-            {text('salaryCurrency', 'Currency', undefined, 'USD')}
-            {text('salaryExpectation', 'Fixed salary answer (fallback)', 'Used word for word only when no floor and target are set')}
-            {text('workModes', 'Work modes', 'Comma separated', 'Remote, Hybrid')}
-            {text('employmentTypes', 'Employment types', undefined, 'Full-time, Contract')}
-            {text('noticePeriod', 'Notice period')}
-            {text('earliestStartDate', 'Earliest start date')}
+            {amount('salaryFloor', 'Salary floor (per year)', 'The lowest figure the bot will ever answer', 140000)}
+            {amount('salaryTarget', 'Salary target (per year)', 'What you want at a typical company', 170000)}
+            <F label="Currency">
+              <Pick value={p.salaryCurrency || 'USD'} choices={CURRENCY} empty={null} onChange={(v) => up({ salaryCurrency: v })} />
+            </F>
+            {!!p.salaryExpectation && text('salaryExpectation', 'Fixed salary answer (from an older version)', 'Used only when no floor and target are set. Clear it to remove this box.')}
+            {pick('noticePeriod', 'Notice period', NOTICE, 'Ask me each time')}
+            <F label="Earliest start" group>
+              <PickOrDate value={p.earliestStartDate} choices={START} onChange={(v) => up({ earliestStartDate: v })} />
+            </F>
           </div>
+          <F label="Open to" group>
+            <span className="inline">
+              {EMPLOYMENT.map((x) => {
+                const on = p.employmentTypes.split(',').map((y) => y.trim()).filter(Boolean);
+                return (
+                  <label className="check" key={x}>
+                    <input type="checkbox" checked={on.includes(x)} onChange={(e) => up({ employmentTypes: (e.target.checked ? [...on, x] : on.filter((y) => y !== x)).join(', ') })} /> {x}
+                  </label>
+                );
+              })}
+            </span>
+          </F>
         </Section>
 
         <Section id="summary" title="Headline and summary" hint="The base version. For each job the AI rewrites these toward the role, using only what is in this profile.">
@@ -304,18 +356,21 @@ export function ProfileTab() {
                     <input value={w.company} onChange={(e) => set({ company: e.target.value })} />
                   </F>
                   <F label="Location">
-                    <input value={w.location} placeholder="Remote / Austin, TX" onChange={(e) => set({ location: e.target.value })} />
+                    <input value={w.location} placeholder="e.g. Remote / Austin, TX" onChange={(e) => set({ location: e.target.value })} />
                   </F>
-                  <F label="Start">
-                    <input value={w.start} placeholder="Mar 2021" onChange={(e) => set({ start: e.target.value })} />
+                  <F label="Start" group>
+                    <MonthYear label="Start" value={w.start} onChange={(start) => set({ start })} />
                   </F>
-                  <F label="End" hint="Empty = present">
-                    <input value={w.end} placeholder="Present" onChange={(e) => set({ end: e.target.value })} />
-                  </F>
-                  <F label="Tech used here">
-                    <input value={w.tech} placeholder="Go, PostgreSQL, Kafka, AWS" onChange={(e) => set({ tech: e.target.value })} />
+                  <F label="End" group>
+                    {w.end && <MonthYear label="End" value={w.end} onChange={(end) => set({ end })} />}
+                    <label className="check">
+                      <input type="checkbox" checked={!w.end} onChange={(e) => set({ end: e.target.checked ? '' : thisMonth() })} /> I work here now
+                    </label>
                   </F>
                 </div>
+                <F label="Tech used here" hint="A resume line for this job can only name tools listed here or in the text below." wide group>
+                  <Tags label="Tech used here" value={w.tech} placeholder="e.g. Go, PostgreSQL, Kafka, AWS" onChange={(tech) => set({ tech })} />
+                </F>
                 <F label="Resume bullets" hint="One per line. What you built or changed, how, and the result. Real numbers only." wide>
                   <textarea rows={5} value={w.bullets} onChange={(e) => set({ bullets: e.target.value })} />
                 </F>
@@ -331,8 +386,9 @@ export function ProfileTab() {
           </Rows>
         </Section>
 
-        <Section id="skills" title="Skills" hint="Only skills listed here or mentioned in your experience can appear on a resume. One group per line.">
-          {area('skills', 'Skills by group', 6, undefined, 'Languages: Go, TypeScript, Python\nBackend: gRPC, PostgreSQL, Redis, Kafka\nCloud: AWS, Terraform, Kubernetes')}
+        <Section id="skills" title="Skills" hint="Only skills listed here or mentioned in your experience can appear on a resume.">
+          <SkillGroups value={p.skills} onChange={(skills) => up({ skills })} />
+          <SkillGaps p={p} up={up} />
         </Section>
 
         <Section id="projects" title="Projects" hint="Side projects, open source, notable work. Shown on a resume only when relevant to the job.">
@@ -346,8 +402,8 @@ export function ProfileTab() {
                   <F label="Link">
                     <input value={x.url} onChange={(e) => set({ url: e.target.value })} />
                   </F>
-                  <F label="Tech">
-                    <input value={x.tech} onChange={(e) => set({ tech: e.target.value })} />
+                  <F label="Tech" group>
+                    <Tags label="Tech" value={x.tech} placeholder="e.g. Python, React" onChange={(tech) => set({ tech })} />
                   </F>
                 </div>
                 <F label="What it is and what you did" hint="One point per line" wide>
@@ -366,16 +422,16 @@ export function ProfileTab() {
                   <input value={e.school} onChange={(ev) => set({ school: ev.target.value })} />
                 </F>
                 <F label="Degree">
-                  <input value={e.degree} placeholder="Bachelor of Science" onChange={(ev) => set({ degree: ev.target.value })} />
+                  <Pick value={e.degree} choices={DEGREE} onChange={(degree) => set({ degree })} />
                 </F>
                 <F label="Field of study">
                   <input value={e.field} onChange={(ev) => set({ field: ev.target.value })} />
                 </F>
                 <F label="Start year">
-                  <input value={e.startYear} onChange={(ev) => set({ startYear: ev.target.value })} />
+                  <Pick value={e.startYear} choices={YEARS} onChange={(startYear) => set({ startYear })} />
                 </F>
                 <F label="End year">
-                  <input value={e.endYear} onChange={(ev) => set({ endYear: ev.target.value })} />
+                  <Pick value={e.endYear} choices={YEARS} onChange={(endYear) => set({ endYear })} />
                 </F>
               </div>
             )}
@@ -383,13 +439,17 @@ export function ProfileTab() {
         </Section>
 
         <Section id="more" title="Certifications and languages">
-          {area('certifications', 'Certifications', 3, 'One per line')}
-          {area('spokenLanguages', 'Spoken languages', 2, 'One per line, with level', 'English (native)\nSpanish (professional)')}
+          <F label="Certifications" wide group>
+            <Tags label="Certifications" sep={'\n'} value={p.certifications} placeholder="Type one and press Enter" onChange={(certifications) => up({ certifications })} />
+          </F>
+          <F label="Spoken languages, with level" wide group>
+            <Tags label="Spoken languages" sep={'\n'} value={p.spokenLanguages} placeholder="e.g. English (native), then Enter" onChange={(spokenLanguages) => up({ spokenLanguages })} />
+          </F>
         </Section>
 
         <Section id="auth" title="Work authorization" hint='These are never answered by the AI. Leave one on "Ask me each time" and the bot stops for you whenever a form asks it.'>
           <div className="grid">
-            <F label="Legally authorized to work (in the job's country)?">
+            <F label={`Legally authorized to work in ${p.country === 'United States' || !p.country ? 'the United States' : p.country}?`} hint="For a job in another country the bot asks you instead">
               <YN value={p.authorizedToWork} onChange={(v) => up({ authorizedToWork: v })} />
             </F>
             <F label="Require visa sponsorship now or in future?">
@@ -398,17 +458,17 @@ export function ProfileTab() {
             <F label="Willing to relocate?">
               <YN value={p.willingToRelocate} onChange={(v) => up({ willingToRelocate: v })} />
             </F>
-            {text('workAuthorization', 'Citizenship / visa status', undefined, 'US citizen, H-1B, OPT…')}
+            {pick('workAuthorization', 'Citizenship / visa status', AUTHORIZATION, 'Ask me each time')}
           </div>
         </Section>
 
-        <Section id="selfid" title="Voluntary self-identification" hint='Empty means the bot picks "decline to answer". Use the wording forms use, e.g. "Male", "I am not a protected veteran".'>
+        <Section id="selfid" title="Voluntary self-identification" hint="Sobot finds the same answer on each form, however the form words it. Where a form has no way to decline, an optional question is left empty and a required one waits for you.">
           <div className="grid">
-            {text('gender', 'Gender')}
-            {text('race', 'Race / ethnicity')}
-            {text('hispanicLatino', 'Hispanic / Latino')}
-            {text('veteranStatus', 'Veteran status')}
-            {text('disabilityStatus', 'Disability status')}
+            {pick('gender', 'Gender', GENDER, decline)}
+            {pick('race', 'Race / ethnicity', RACE, decline)}
+            {pick('hispanicLatino', 'Hispanic / Latino', HISPANIC, decline)}
+            {pick('veteranStatus', 'Veteran status', VETERAN, decline)}
+            {pick('disabilityStatus', 'Disability status', DISABILITY, decline)}
           </div>
         </Section>
 

@@ -51,7 +51,11 @@ async function toFront(tabId: number): Promise<() => Promise<void>> {
   };
 }
 
+/** What the engine is doing right now, for the pages that wait on it. */
+const step = (text: string) => chrome.storage.session.set({ gptStep: text });
+
 async function ask(prompt: string, s: Settings): Promise<string> {
+  await step('Opening a new ChatGPT chat');
   const tabId = await freshChat(s);
   let restore = async () => {};
   let surfaced = false;
@@ -87,6 +91,7 @@ async function ask(prompt: string, s: Settings): Promise<string> {
     await sleep(700);
 
     // 2. Type and send.
+    await step('Sending the question to ChatGPT');
     const want = prompt.replace(/\s+/g, '').length;
     let typed = (await tell<number>(tabId, { type: 'gpt.type', text: prompt })) ?? 0;
     if (typed < want * 0.9) {
@@ -119,6 +124,7 @@ async function ask(prompt: string, s: Settings): Promise<string> {
 
     // 3. Wait until the reply stops changing.
     const t1 = Date.now();
+    await step('ChatGPT is writing the answer');
     let last = '';
     let stable = 0;
     let misses = 0;

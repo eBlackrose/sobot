@@ -1,8 +1,86 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { db } from '../shared/db';
 import { send } from '../shared/messages';
-import type { Contact, Outreach, OutreachStatus } from '../shared/types';
-import { ago, useAction, type Data } from './hooks';
+import { DEFAULT_SETTINGS, getSettings, saveSettings } from '../shared/settings';
+import type { Contact, Outreach, OutreachStatus, Settings } from '../shared/types';
+import { ago, useAction, useProfiles, useSession, type Data } from './hooks';
+
+const CLIENT_ID = /^[\w-]+\.apps\.googleusercontent\.com$/;
+
+/** Google lets an app send email only with a "client ID" from a Google account. Getting one takes a few minutes, once. */
+function GmailSetup({ onSaved }: { onSaved: () => void }) {
+  const [id, setId] = useState('');
+  const [copied, setCopied] = useState(false);
+  const back = chrome.identity.getRedirectURL();
+  const ok = CLIENT_ID.test(id.trim());
+  const link = (href: string, text: string) => (
+    <a href={href} target="_blank" rel="noreferrer">
+      {text} ↗
+    </a>
+  );
+  return (
+    <div className="card" id="gmail-setup">
+      <b>Connect Gmail: one-time setup, about 5 minutes</b>
+      <p className="muted">Google only lets an app send email with a "client ID" that belongs to a Google account. You make one for yourself, once. Sobot never sees your password, and the only thing it is allowed to do is send email.</p>
+      <ol className="steps">
+        <li>
+          {link('https://console.cloud.google.com/projectcreate', 'Create a Google Cloud project')}. Any name will do, for example "Sobot". Use the Google account you will send from.
+        </li>
+        <li>{link('https://console.cloud.google.com/apis/library/gmail.googleapis.com', 'Open the Gmail API page')} and press <b>Enable</b>.</li>
+        <li>
+          {link('https://console.cloud.google.com/auth/overview', 'Open Google Auth Platform')} and press <b>Get started</b>. App name: Sobot. Audience: <b>External</b>.
+        </li>
+        <li>
+          {link('https://console.cloud.google.com/auth/audience', 'Open the Audience page')}, press <b>Add users</b> under <b>Test users</b> and add the Gmail address you will send from. Without this Google answers "Access blocked" (Error 403: access_denied) when you connect.
+        </li>
+        <li>
+          {link('https://console.cloud.google.com/auth/clients/create', 'Create a client')}. Application type: <b>Web application</b>. Under <b>Authorised redirect URIs</b> add this address:
+          <div className="copy">
+            <code>{back}</code>
+            <button className="sm" onClick={() => void navigator.clipboard.writeText(back).then(() => setCopied(true))}>
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        </li>
+        <li>
+          Google now shows a <b>Client ID</b> ending in ".apps.googleusercontent.com". Paste it here:
+          <div className="copy">
+            <input className="wide" placeholder="e.g. 1234567890-abc123.apps.googleusercontent.com" value={id} onChange={(e) => setId(e.target.value)} />
+            <button className="primary" disabled={!ok} onClick={() => void saveSettings({ googleClientId: id.trim() }).then(onSaved)}>
+              Save
+            </button>
+          </div>
+          {id.trim() && !ok && <p className="err">That does not look like a client ID. It ends in ".apps.googleusercontent.com". The "client secret" is not needed.</p>}
+        </li>
+      </ol>
+      <p className="muted">
+        When you connect, Google warns that it "hasn't verified this app". That is expected for an app you made yourself: press <b>Continue</b>. If Google asks you to connect again every week, press <b>Publish app</b> on the Audience page.
+      </p>
+    </div>
+  );
+}
+
+const MODES: [Settings['outreach'], string, string][] = [
+  ['off', 'Off', 'No contact search, no emails, no follow-ups. No RocketReach or ContactOut credits are used.'],
+  ['draft', 'Write drafts', 'After each application Sobot finds the people who hire and writes to them. Nothing is sent until you approve it.'],
+  ['send', 'Send by itself', 'While autopilot is on, emails go out without your approval, within the daily limit and hours in Settings. With autopilot off they wait for you.'],
+];
+
+/** The one switch for outreach, on the Emails page and in Settings. */
+export function OutreachMode({ s, onChange }: { s: Settings; onChange: (m: Settings['outreach']) => void }) {
+  return (
+    <div id="outreach-mode">
+      <div className="chips" role="radiogroup" aria-label="Outreach">
+        {MODES.map(([id, name]) => (
+          <button key={id} type="button" role="radio" aria-checked={s.outreach === id} data-mode={id} className={s.outreach === id ? 'chip on' : 'chip'} onClick={() => onChange(id)}>
+            {name}
+          </button>
+        ))}
+      </div>
+      <p className="muted">{MODES.find(([id]) => id === s.outreach)?.[2]}</p>
+    </div>
+  );
+}
 
 const put = async (o: Outreach) => void (await (await db()).put('outreach', o));
 
@@ -16,10 +94,27 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
     .filter((o) => (show === 'all' ? true : show === 'sent' ? o.status === 'sent' || o.status === 'replied' : queueStates.includes(o.status)))
     .sort((a, b) => (b.sentAt ?? b.createdAt) - (a.sentAt ?? a.createdAt));
   const approved = data.outreach.filter((o) => o.status === 'approved').length;
+  // Drafts that were held back for a reason (an unverified address) are left for a decision one by one.
+  const drafts = data.outreach.filter((o) => o.status === 'draft' && !o.error);
   const [note, setNote] = useState('');
+  const [s, setS] = useState(DEFAULT_SETTINGS);
+  const [ready, setReady] = useState(false);
+  const loadSettings = () =>
+    void getSettings().then((x) => {
+      setS(x);
+      setReady(true);
+    });
+  useEffect(loadSettings, []);
+  const { activeId } = useProfiles();
+  const token = useSession<{ exp: number }>(activeId ? `gmailToken:${activeId}` : '');
+  const connected = !!token && token.exp > Date.now();
 
   return (
     <section>
+      <div className="card">
+        <b>Outreach to contacts</b>
+        {ready && <OutreachMode s={s} onChange={(outreach) => void saveSettings({ outreach }).then(setS)} />}
+      </div>
       <div className="bar">
         <div className="chips">
           {(['queue', 'sent', 'all'] as const).map((s) => (
@@ -29,15 +124,32 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
           ))}
         </div>
         <span className="inline">
-          <button onClick={() => run('gmail', { type: 'gmail.connect' })} disabled={busy === 'gmail'}>
-            Connect Gmail
+          {connected && <span className="ok">Gmail connected</span>}
+          <button onClick={() => run('gmail', { type: 'gmail.connect' })} disabled={busy === 'gmail' || !s.googleClientId} title={s.googleClientId ? undefined : 'Follow the steps below first'}>
+            {busy === 'gmail' ? 'Waiting for Google…' : connected ? 'Connect again' : 'Connect Gmail'}
           </button>
+          {drafts.length > 1 && (
+            <button
+              id="approve-all"
+              disabled={busy === 'all'}
+              title="Approves every draft as it is written now. Drafts held back for a reason, such as an unverified address, stay drafts."
+              onClick={() =>
+                void run('all', async () => {
+                  for (const o of drafts) await put({ ...o, status: 'approved' });
+                })
+              }
+            >
+              Approve all {drafts.length} drafts
+            </button>
+          )}
           <button className="primary" disabled={!approved || busy === 'send'} onClick={() => run<string>('send', { type: 'outreach.sendApproved' }).then((r) => r && setNote(r))}>
             {busy === 'send' ? 'Sending…' : `Send ${approved} approved`}
           </button>
         </span>
       </div>
       {error && <p className="err">{error}</p>}
+      {ready && !s.googleClientId && s.outreach !== 'off' && <GmailSetup onSaved={loadSettings} />}
+      {ready && !!s.googleClientId && !connected && s.outreach !== 'off' && <p className="muted">Setup is done. Press Connect Gmail and choose the account to send from.</p>}
       {note && <p className="muted">{note} Emails go out one at a time with a few minutes between them; you can close this page.</p>}
       {!rows.length && <p className="muted">Nothing here. Drafts appear after an application is recorded and contacts are found.</p>}
       {rows.map((o) => {
@@ -79,15 +191,17 @@ function Editor({ o, busy, run, reload }: { o: Outreach; busy: string; run: Retu
   const [body, setBody] = useState(o.body);
   const cur = (patch: Partial<Outreach> = {}): Outreach => ({ ...o, subject, body, ...patch });
   const save = (patch: Partial<Outreach> = {}) => put(cur(patch)).then(reload);
+  // Held back by the sender for an unverified address: approving it now is the person's decision to send it anyway.
+  const held = /could not be verified/.test(o.error ?? '');
   return (
     <>
       <input className="wide" value={subject} onChange={(e) => setSubject(e.target.value)} onBlur={() => void save()} />
-      <textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} onBlur={() => void save()} />
+      <textarea rows={Math.min(20, Math.max(6, body.split('\n').length + 2))} value={body} onChange={(e) => setBody(e.target.value)} onBlur={() => void save()} />
       {o.error && <p className="err">{o.error}</p>}
       <div className="inline">
         {o.status !== 'approved' ? (
-          <button className="primary" onClick={() => void save({ status: 'approved', error: undefined })}>
-            Approve
+          <button className="primary" onClick={() => void save({ status: 'approved', error: undefined, anyway: held || o.anyway })}>
+            {held ? 'Approve anyway' : 'Approve'}
           </button>
         ) : (
           <button onClick={() => void save({ status: 'draft' })}>Unapprove</button>

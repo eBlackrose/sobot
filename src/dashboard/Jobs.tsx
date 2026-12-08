@@ -1,245 +1,279 @@
-import { useMemo, useState } from 'react';
-import { db, patchJob } from '../shared/db';
-import type { Job, JobStatus } from '../shared/types';
+import { useEffect, useMemo, useState } from 'react';
+import { patchJob } from '../shared/db';
 import { formatMoney } from '../shared/salary';
-import { InterviewCard, InterviewForm } from './History';
-import { JobInsight } from './JobInsight';
-import { ago, useAction, when, type Data } from './hooks';
+import { DEFAULT_SETTINGS, getSettings } from '../shared/settings';
+import { VIEWS, VIEW_LABEL, companyInfo, jobVerdict, sizeMax, viewOf, whyNotAuto, type View } from '../shared/startup';
+import type { Job, JobStatus, Settings } from '../shared/types';
+import { JobPanel, label } from './JobPanel';
+import { Logo } from './Logo';
+import { ago, useAction, type Data } from './hooks';
 
-const STATUSES: JobStatus[] = ['new', 'queued', 'applying', 'needs_review', 'applied', 'interview', 'offer', 'rejected', 'skipped', 'failed'];
-export const label = (s: string) => s.replace('_', ' ');
+export { label } from './JobPanel';
+
+type SortKey = 'company' | 'fit' | 'size' | 'founded' | 'updated';
+const SOURCE = { jobright: 'Jobright', watchlist: 'Companies list', manual: 'Added by hand' } as const;
+const typing = (t: EventTarget | null) => t instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
 
 export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
-  const [filter, setFilter] = useState<JobStatus | 'all'>('all');
+  const [view, setView] = useState<View>();
   const [q, setQ] = useState('');
-  const [open, setOpen] = useState<string>();
+  const [minFit, setMinFit] = useState(0);
+  const [source, setSource] = useState('');
+  const [sort, setSort] = useState<{ key: SortKey; down: boolean }>();
+  const [openId, setOpenId] = useState<string>();
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState('');
+  const [limits, setLimits] = useState<Settings>(DEFAULT_SETTINGS);
   const { busy, error, run } = useAction(reload);
+  useEffect(() => void getSettings().then(setLimits), []);
 
-  const counts = useMemo(() => {
-    const c: Record<string, number> = {};
-    for (const j of data.jobs) c[j.status] = (c[j.status] ?? 0) + 1;
-    return c;
-  }, [data.jobs]);
-
-  const rows = useMemo(
+  const items = useMemo(
     () =>
-      data.jobs
-        .filter((j) => (filter === 'all' || j.status === filter) && (!q || `${j.company} ${j.title} ${j.location ?? ''}`.toLowerCase().includes(q.toLowerCase())))
-        .sort((a, b) => b.statusAt - a.statusAt),
-    [data.jobs, filter, q],
+      data.jobs.map((j) => {
+        const info = companyInfo(j);
+        const verdict = jobVerdict(j, limits);
+        return { j, info, verdict, view: viewOf(j, verdict) };
+      }),
+    [data.jobs, limits],
   );
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: items.length };
+    for (const it of items) c[it.view] = (c[it.view] ?? 0) + 1;
+    return c;
+  }, [items]);
+
+  // Start on the jobs waiting for a decision; stay where the person went after that.
+  const shown: View = view ?? (counts.new ? 'new' : 'all');
+  useEffect(() => {
+    if (!view && items.length) setView(counts.new ? 'new' : 'all');
+  }, [items.length]);
+  const order = sort ?? { key: shown === 'new' || shown === 'other' ? ('fit' as const) : ('updated' as const), down: true };
+
+  const rows = useMemo(() => {
+    const text = q.trim().toLowerCase();
+    const value = (it: (typeof items)[number]): string | number | undefined =>
+      order.key === 'company' ? it.j.company.toLowerCase() : order.key === 'fit' ? it.j.score : order.key === 'size' ? sizeMax(it.info.size) : order.key === 'founded' ? it.info.founded : it.j.statusAt;
+    return items
+      .filter((it) => shown === 'all' || it.view === shown)
+      .filter((it) => !text || `${it.j.company} ${it.j.title} ${it.j.location ?? ''}`.toLowerCase().includes(text))
+      .filter((it) => !minFit || (it.j.score ?? 0) >= minFit)
+      .filter((it) => !source || it.j.source === source)
+      .sort((a, b) => {
+        const [x, y] = [value(a), value(b)];
+        // Unknown always goes last, whichever way the column is sorted.
+        if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1;
+        return (x < y ? -1 : x > y ? 1 : 0) * (order.down ? -1 : 1);
+      });
+  }, [items, shown, q, minFit, source, order.key, order.down]);
+
+  const open = items.find((it) => it.j.id === openId);
+  const picked = rows.filter((it) => checked.has(it.j.id));
+  const canQueue = picked.filter((it) => it.j.status === 'new' && it.j.applyUrl);
+  const canSkip = picked.filter((it) => it.j.status === 'new' || it.j.status === 'queued');
 
   const set = (j: Job, status: JobStatus) =>
-    run(j.id, async () => {
+    void run(j.id, async () => {
       await patchJob(j.id, { status, ...(status === 'applied' && !j.appliedAt ? { appliedAt: Date.now(), appliedVia: 'manual' as const } : {}) });
     });
-
-  const queueAllGood = () =>
-    run('bulk', async () => {
-      for (const j of data.jobs) if (j.status === 'new' && j.applyUrl && (j.score ?? 0) >= minScore) await patchJob(j.id, { status: 'queued' });
+  const setMany = (list: typeof picked, status: JobStatus) =>
+    void run('bulk', async () => {
+      for (const it of list) await patchJob(it.j.id, { status });
+      setChecked(new Set());
     });
-  const [minScore, setMinScore] = useState(70);
+  const go = (v: View) => {
+    setView(v);
+    setSort(undefined);
+    setChecked(new Set());
+  };
+  const sortBy = (key: SortKey) => setSort({ key, down: order.key === key ? !order.down : key !== 'company' });
+  const tick = (id: string) => {
+    const next = new Set(checked);
+    if (!next.delete(id)) next.add(id);
+    setChecked(next);
+  };
+
+  // Arrow keys walk the list while a job is open; Esc closes it.
+  useEffect(() => {
+    if (!openId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e.target)) return;
+      if (e.key === 'Escape') return setOpenId(undefined);
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const at = rows.findIndex((it) => it.j.id === openId);
+      const next = rows[at + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (!next) return;
+      e.preventDefault();
+      setOpenId(next.j.id);
+      document.querySelector(`tr[data-job="${CSS.escape(next.j.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openId, rows]);
+
+  const head = (key: SortKey, name: string, cls = '') => (
+    <th className={`sort ${cls}`} onClick={() => sortBy(key)} aria-sort={order.key === key ? (order.down ? 'descending' : 'ascending') : undefined} title="Sort">
+      {name}
+      {order.key === key ? (order.down ? ' ↓' : ' ↑') : ''}
+    </th>
+  );
+  const filtered = !!(q.trim() || minFit || source);
 
   return (
-    <section>
-      <div className="bar">
-        <div className="chips">
-          <button className={filter === 'all' ? 'chip on' : 'chip'} onClick={() => setFilter('all')}>
-            all {data.jobs.length}
-          </button>
-          {STATUSES.filter((s) => counts[s]).map((s) => (
-            <button key={s} className={filter === s ? 'chip on' : 'chip'} onClick={() => setFilter(s)}>
-              {label(s)} {counts[s]}
+    <section className={open ? 'jobs split' : 'jobs'}>
+      <div className="jobs-list">
+        <div className="views">
+          <div className="chips">
+          {VIEWS.filter((v) => v === 'new' || v === 'all' || counts[v]).map((v) => (
+            <button key={v} data-view={v} className={shown === v ? 'chip on' : 'chip'} onClick={() => go(v)} title={v === 'other' ? 'New jobs that are not remote, have another kind of title, come from a staffing agency or from a company over your startup limits. Kept apart so they are never queued with the rest.' : undefined}>
+              {VIEW_LABEL[v]} <b>{counts[v] ?? 0}</b>
             </button>
           ))}
+          </div>
+          <button onClick={() => setAdding(!adding)}>+ Add a job</button>
         </div>
-        <input placeholder="Search company or title" value={q} onChange={(e) => setQ(e.target.value)} />
-      </div>
 
-      <div className="bar">
-        <form
-          className="inline"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run('add', { type: 'job.addUrl', url }).then((r) => r && setUrl(''));
-          }}
-        >
-          <input className="wide" placeholder="Paste a Greenhouse / Lever / Ashby / Workable job URL" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <button disabled={!url || busy === 'add'}>{busy === 'add' ? 'Adding…' : 'Add job'}</button>
-        </form>
-        <span className="inline">
-          <button onClick={queueAllGood} disabled={busy === 'bulk'}>
-            Queue all new with score ≥
-          </button>
-          <input type="number" className="num" value={minScore} onChange={(e) => setMinScore(Number(e.target.value))} />
-        </span>
-      </div>
-      {error && <p className="err">{error}</p>}
-
-      <table>
-        <thead>
-          <tr>
-            <th>Company</th>
-            <th>Role</th>
-            <th>Fit</th>
-            <th>Status</th>
-            <th>Updated</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((j) => (
-            <JobRow key={j.id} j={j} data={data} open={open === j.id} toggle={() => setOpen(open === j.id ? undefined : j.id)} set={set} run={run} busy={busy} />
-          ))}
-          {!rows.length && (
-            <tr>
-              <td colSpan={6} className="muted">
-                No jobs here yet. Add companies to the Watchlist, run Jobright, or paste a job URL above.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
-  );
-}
-
-function JobRow({ j, data, open, toggle, set, run, busy }: { j: Job; data: Data; open: boolean; toggle: () => void; set: (j: Job, s: JobStatus) => void; run: ReturnType<typeof useAction>['run']; busy: string }) {
-  const contacts = data.contacts.filter((c) => c.jobIds.includes(j.id));
-  const interviews = data.interviews.filter((i) => i.jobId === j.id).sort((a, b) => a.at - b.at);
-  const [adding, setAdding] = useState(false);
-  const reload = () => void run('reload', async () => {});
-  return (
-    <>
-      <tr className={open ? 'open' : ''}>
-        <td onClick={toggle} className="click">
-          <b>{j.company}</b>
-          <div className="muted">{j.source}{j.appliedVia ? ` · via ${j.appliedVia}` : ''}{interviews.length ? ` · ${interviews.length} interview${interviews.length > 1 ? 's' : ''}` : ''}</div>
-        </td>
-        <td onClick={toggle} className="click">
-          {j.title}
-          <div className="muted">{[j.location, j.salary, j.analysis?.level, j.analysis?.companyStage, j.analysis?.salaryAsk ? `ask ${formatMoney(j.analysis.salaryAsk)}` : '', j.resume ? 'resume ready' : ''].filter(Boolean).join(' · ')}</div>
-        </td>
-        <td title={j.scoreReason}>{j.score ?? '–'}</td>
-        <td>
-          <select className={`st st-${j.status}`} value={j.status} onChange={(e) => set(j, e.target.value as JobStatus)}>
-            {STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {label(s)}
+        <div className="filters">
+          <input className="search" type="search" placeholder="Search company, role or place" value={q} onChange={(e) => setQ(e.target.value)} />
+          <select value={minFit} onChange={(e) => setMinFit(Number(e.target.value))} aria-label="Fit score">
+            <option value={0}>Any fit</option>
+            {[60, 70, 80, 90].map((n) => (
+              <option key={n} value={n}>
+                Fit {n} or more
               </option>
             ))}
           </select>
-        </td>
-        <td className="muted">{ago(j.statusAt)}</td>
-        <td className="actions">
-          {j.status === 'new' && j.applyUrl && <button onClick={() => set(j, 'queued')}>Queue</button>}
-          <a href={j.applyUrl || j.url} target="_blank" rel="noreferrer">
-            Open
-          </a>
-        </td>
-      </tr>
-      {open && (
-        <tr className="detail">
-          <td colSpan={6}>
-            {j.error && <p className="err">{j.error}</p>}
-            {j.scoreReason && <p>Fit: {j.scoreReason}</p>}
-            <p className="inline">
-              <label>
-                Company domain{' '}
-                <input
-                  defaultValue={j.companyDomain ?? ''}
-                  placeholder="acme.com"
-                  onBlur={(e) => e.target.value !== (j.companyDomain ?? '') && void patchJob(j.id, { companyDomain: e.target.value.trim() || undefined })}
-                />
-              </label>
-              <button disabled={busy === `c${j.id}`} onClick={() => run(`c${j.id}`, { type: 'contacts.find', jobId: j.id })}>
-                {busy === `c${j.id}` ? 'Searching…' : contacts.length ? `Contacts (${contacts.length}) · search again` : 'Find contacts'}
-              </button>
-              <button disabled={busy === `s${j.id}`} onClick={() => run(`s${j.id}`, { type: 'job.score', id: j.id })}>
-                Re-score
-              </button>
-              <button
-                className="danger"
-                onClick={() =>
-                  confirm(`Delete ${j.company} / ${j.title}? It can be rediscovered later.`) &&
-                  run('del', async () => {
-                    const d = await db();
-                    for (const i of interviews) await d.delete('interviews', i.id);
-                    await d.delete('jobs', j.id);
-                  })
-                }
-              >
-                Delete
-              </button>
-            </p>
-            <JobInsight j={j} run={run} busy={busy} />
-            <textarea rows={2} placeholder="Your notes on this application" defaultValue={j.notes ?? ''} onBlur={(e) => e.target.value !== (j.notes ?? '') && void patchJob(j.id, { notes: e.target.value })} />
-            <details open={interviews.length > 0}>
-              <summary>Interviews ({interviews.length})</summary>
-              {interviews.map((i) => (
-                <InterviewCard key={i.id} iv={i} job={j} data={data} reload={reload} showJob={false} />
-              ))}
-              {adding ? (
-                <InterviewForm
-                  data={data}
-                  jobId={j.id}
-                  onDone={() => {
-                    setAdding(false);
-                    reload();
-                  }}
-                />
-              ) : (
-                <button onClick={() => setAdding(true)}>Add interview</button>
-              )}
-            </details>
-            {(j.history?.length ?? 0) > 0 && (
-              <details>
-                <summary>History ({j.history!.length})</summary>
-                <ul className="plain">
-                  {j.history!.map((h, i) => (
-                    <li key={i}>
-                      <span className="muted">{when(h.at)}</span> <span className={`st st-${h.status}`}>{label(h.status)}</span> {h.note && <span className="muted">{h.note}</span>}
-                    </li>
-                  ))}
-                </ul>
-              </details>
+          <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Where the job came from">
+            <option value="">From anywhere</option>
+            {Object.entries(SOURCE).map(([k, name]) => (
+              <option key={k} value={k}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {adding && (
+          <form
+            className="filters"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run('add', { type: 'job.addUrl', url }).then((r) => {
+                if (!r) return;
+                setUrl('');
+                setAdding(false);
+              });
+            }}
+          >
+            <input className="wide" autoFocus placeholder="Paste a job link from Greenhouse, Lever, Ashby or Workable" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <button className="primary" disabled={!url || busy === 'add'}>
+              {busy === 'add' ? 'Adding…' : 'Add'}
+            </button>
+          </form>
+        )}
+
+        {picked.length > 0 && (
+          <div className="bulk">
+            <span>{picked.length} selected</span>
+            <button className="primary sm" disabled={!canQueue.length || busy === 'bulk'} onClick={() => setMany(canQueue, 'queued')}>
+              Queue {canQueue.length} to apply
+            </button>
+            <button className="sm" disabled={!canSkip.length || busy === 'bulk'} onClick={() => setMany(canSkip, 'skipped')}>
+              Skip {canSkip.length}
+            </button>
+            <button className="ghost sm" onClick={() => setChecked(new Set())}>
+              Clear
+            </button>
+            {canQueue.length < picked.length && <span className="muted">Only new jobs with an application link can be queued.</span>}
+          </div>
+        )}
+        {error && !open && <p className="err">{error}</p>}
+
+        <table>
+          <thead>
+            <tr>
+              <th className="ck">
+                <input type="checkbox" aria-label="Select all shown" checked={rows.length > 0 && picked.length === rows.length} onChange={() => setChecked(picked.length === rows.length ? new Set() : new Set(rows.map((it) => it.j.id)))} />
+              </th>
+              {head('company', 'Company')}
+              <th className="hs">Role</th>
+              {head('fit', 'Fit', 'n')}
+              {head('size', 'People', 'n')}
+              {head('founded', 'Founded', 'n')}
+              <th className="hs">Stage</th>
+              <th>Status</th>
+              {head('updated', 'Updated', 'n hs')}
+              <th className="hs"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ j, info, verdict }) => {
+              const tooBig = (sizeMax(info.size) ?? 0) > limits.startupMaxSize;
+              const tooOld = !!info.founded && new Date().getFullYear() - info.founded > limits.startupMaxAge;
+              const n = data.interviews.filter((i) => i.jobId === j.id).length;
+              return (
+                <tr key={j.id} data-job={j.id} className={openId === j.id ? 'on' : ''} onClick={() => setOpenId(j.id)}>
+                  <td className="ck" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" aria-label={`Select ${j.company}, ${j.title}`} checked={checked.has(j.id)} onChange={() => tick(j.id)} />
+                  </td>
+                  <td className="co">
+                    <Logo j={j} />
+                    <b>{j.company}</b>
+                    {verdict.tag && j.status === 'new' && (
+                      <span className="tag bad" title={verdict.why}>
+                        {verdict.tag}
+                      </span>
+                    )}
+                    <div className="role-in">{j.title}</div>
+                    <div className="muted src">{[SOURCE[j.source], j.appliedVia && j.appliedVia !== j.source && `applied via ${j.appliedVia}`, n > 0 && `${n} interview${n > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}</div>
+                  </td>
+                  <td className="hs">
+                    {j.title}
+                    <div className="muted">{[j.location, j.postedAt && `posted ${ago(j.postedAt)}`, j.salary, j.analysis?.salaryAsk ? `ask ${formatMoney(j.analysis.salaryAsk)}` : '', j.resume ? 'resume ready' : ''].filter(Boolean).join(' · ')}</div>
+                    {j.status === 'new' && verdict.kind !== 'no' && whyNotAuto(j, verdict, limits) && <div className="muted">Not auto-applied: {whyNotAuto(j, verdict, limits)}</div>}
+                  </td>
+                  <td className="n" title={j.scoreReason}>
+                    <span className={`fit ${(j.score ?? 0) >= 85 ? 'hi' : (j.score ?? 0) >= 70 ? 'mid' : ''}`}>{j.score ?? '–'}</span>
+                  </td>
+                  <td className={tooBig ? 'n over' : 'n'} title={tooBig ? `Over your limit of ${limits.startupMaxSize} people` : undefined}>
+                    {info.size ?? '–'}
+                  </td>
+                  <td className={tooOld ? 'n over' : 'n'} title={tooOld ? `Older than your limit of ${limits.startupMaxAge} years` : undefined}>
+                    {info.founded ?? '–'}
+                  </td>
+                  <td className="hs">{info.stage ?? '–'}</td>
+                  <td className="n">
+                    <span className={`st st-${j.status}`}>{label(j.status)}</span>
+                  </td>
+                  <td className="muted n hs">{ago(j.statusAt)}</td>
+                  <td className="actions hs" onClick={(e) => e.stopPropagation()}>
+                    {j.status === 'new' && j.applyUrl && (
+                      <button className="sm" onClick={() => set(j, 'queued')}>
+                        Queue
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {!rows.length && (
+              <tr className="empty">
+                <td colSpan={10} className="muted">
+                  {!items.length
+                    ? 'No jobs here yet. Press Import from Jobright at the top, add startups under Companies, or add a job link.'
+                    : filtered
+                      ? 'No job matches the search and filters above.'
+                      : shown === 'new'
+                        ? `Nothing new to decide on.${counts.other ? ` ${counts.other} new job(s) are under "Filtered out".` : ''} Import from Jobright to get more.`
+                        : 'Nothing in this list.'}
+                </td>
+              </tr>
             )}
-            {contacts.length > 0 && (
-              <ul>
-                {contacts.map((c) => (
-                  <li key={c.id}>
-                    {c.name}, {c.title} · {c.email} <span className="muted">({c.emailStatus})</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {j.answers && j.answers.length > 0 && (
-              <details>
-                <summary>What was submitted ({j.answers.filter((a) => a.value).length} answers)</summary>
-                <dl>
-                  {j.answers
-                    .filter((a) => a.value)
-                    .map((a, i) => (
-                      <div key={i}>
-                        <dt>
-                          {a.label} <span className="muted">· {a.source}</span>
-                        </dt>
-                        <dd>{a.value}</dd>
-                      </div>
-                    ))}
-                </dl>
-              </details>
-            )}
-            {j.description && (
-              <details>
-                <summary>Job description</summary>
-                <pre>{j.description}</pre>
-              </details>
-            )}
-          </td>
-        </tr>
-      )}
-    </>
+          </tbody>
+        </table>
+      </div>
+
+      {open && <JobPanel key={open.j.id} j={open.j} info={open.info} verdict={open.verdict} data={data} run={run} busy={busy} error={error} set={set} close={() => setOpenId(undefined)} reload={reload} />}
+    </section>
   );
 }

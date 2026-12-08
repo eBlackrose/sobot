@@ -65,6 +65,48 @@ export function useProfiles(): { profiles: ProfileRef[]; activeId: string } {
   return st;
 }
 
+/** A value the background keeps in storage.session, followed live. */
+export function useSession<T>(key: string): T | undefined {
+  const [v, setV] = useState<T>();
+  useEffect(() => {
+    setV(undefined);
+    if (!key) return;
+    void chrome.storage.session.get(key).then((r) => setV(r[key] as T | undefined));
+    const on = (c: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'session' && key in c) setV(c[key].newValue as T | undefined);
+    };
+    chrome.storage.onChanged.addListener(on);
+    return () => chrome.storage.onChanged.removeListener(on);
+  }, [key]);
+  return v;
+}
+
+export interface QueueInfo {
+  running: boolean;
+  jobId?: string;
+  note?: string;
+  appliedToday: number;
+  /** The daily limit from Settings. */
+  cap?: number;
+  autopilot?: boolean;
+  /** When autopilot looks for jobs next. */
+  nextCheck?: number;
+  /** What autopilot did last, in a sentence. */
+  autoNote?: string;
+}
+
+/** What the apply queue is doing, asked every few seconds. */
+export function useQueue(): QueueInfo {
+  const [q, setQ] = useState<QueueInfo>({ running: false, appliedToday: 0 });
+  useEffect(() => {
+    const tick = () => void chrome.runtime.sendMessage({ type: 'queue.status' }).then((res) => res?.ok && setQ(res.data), () => {});
+    tick();
+    const t = setInterval(tick, 2500);
+    return () => clearInterval(t);
+  }, []);
+  return q;
+}
+
 /** Run a background action with busy and error state. */
 export function useAction(after?: () => void) {
   const [busy, setBusy] = useState('');

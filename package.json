@@ -11,7 +11,9 @@
     "ui": "node build.mjs && node test/browser/ui.mjs",
     "gpt": "node build.mjs && node test/browser/gpt.mjs",
     "e2e": "node build.mjs && node test/browser/e2e.mjs",
-    "jobright": "node build.mjs && node test/browser/jobright.mjs"
+    "jobright": "node build.mjs && node test/browser/jobright.mjs",
+    "flow": "node build.mjs && node test/browser/flow.mjs",
+    "icons": "node scripts/icons.mjs"
   },
   "license": "UNLICENSED",
   "devDependencies": {

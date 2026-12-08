@@ -1,11 +1,11 @@
+import { BUILD } from '../shared/build';
+
 /**
  * When the extension is loaded unpacked (developer mode), reload it by itself
  * whenever a new build lands in the folder, and put the dashboard back.
  * Does nothing for a packed or store install.
  */
 
-/** Stamped into this file by build.mjs, so a restarted worker still knows which build it is. */
-declare const __BUILD__: number;
 
 const onDisk = async (): Promise<number> => {
   try {
@@ -21,7 +21,7 @@ export async function startAutoReload() {
   let seen = 0;
   const check = async () => {
     const now = await onDisk();
-    if (!now || now === __BUILD__) return void (seen = 0);
+    if (!now || now === BUILD) return void (seen = 0);
     // Wait until the same new build is seen twice, so a build in progress is never loaded half-written.
     if (now !== seen) return void (seen = now);
     // One try per build: if Chrome still runs old code afterwards, do not reload forever.

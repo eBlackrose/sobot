@@ -48,6 +48,16 @@ export function parseAtsUrl(raw: string): AtsRef | undefined {
   return undefined;
 }
 
+/** True when the address is on a site where Sobot's form filler runs. Keep in step with the manifest. */
+export function fillable(url: string | undefined): boolean {
+  try {
+    const h = new URL(url ?? '').hostname;
+    return /^(job-boards(\.eu)?\.greenhouse\.io|boards\.greenhouse\.io|jobs(\.eu)?\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|ats\.rippling\.com|jobs\.smartrecruiters\.com)$/.test(h) || /\.bamboohr\.com$/.test(h);
+  } catch {
+    return false;
+  }
+}
+
 /** Stable identity for a posting, used to prevent duplicate applications. */
 export function jobKey(url: string): string {
   const r = parseAtsUrl(url);
@@ -74,6 +84,17 @@ export function applyUrlFor(ats: AtsKind, token: string, jobId: string): string 
     default:
       return '';
   }
+}
+
+/** The page with the form itself. Lever, Ashby and Workable show the posting first and keep the form one page further. */
+export function formUrl(url: string): string {
+  const r = parseAtsUrl(url);
+  const end = { lever: 'apply', ashby: 'application', workable: 'apply' }[r?.ats as string];
+  if (!r?.jobId || !end) return url;
+  const u = new URL(url);
+  const path = u.pathname.replace(/\/$/, '');
+  if (!path.endsWith(`/${end}`)) u.pathname = `${path}/${end}`;
+  return u.href;
 }
 
 /** Loose key for "same company, same title" duplicates across sources. */

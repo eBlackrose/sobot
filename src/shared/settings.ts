@@ -5,6 +5,12 @@ export const DEFAULT_SETTINGS: Settings = {
   chatgptTemporary: true,
   chatgptModel: '',
   tailorResume: true,
+  autopilot: false,
+  jobrightIntervalMin: 30,
+  autoApplyUnknown: true,
+  outreach: 'send',
+  startupMaxSize: 50,
+  startupMaxAge: 5,
   openaiKey: '',
   openaiModel: 'gpt-4o',
   openaiBaseUrl: 'https://api.openai.com/v1',
@@ -24,18 +30,15 @@ export const DEFAULT_SETTINGS: Settings = {
   emailSendRisky: false,
   applyDelaySec: 45,
   minScore: 60,
+  target: '',
+  country: '',
   titleInclude: '',
   titleExclude: 'intern, internship, director, vp, principal',
-  locationInclude: '',
-  remoteOnly: false,
   contactTitles: 'CTO, Co-Founder, Founder, CEO, VP Engineering, Head of Engineering, Engineering Manager, Technical Recruiter',
   contactsPerCompany: 3,
-  autoFindContacts: true,
-  autoDraftOutreach: true,
   followUpDays: 5,
   outreachTone: 'direct, warm, specific, under 110 words, no buzzwords, no flattery',
   senderSignature: '',
-  watchIntervalMin: 180,
   jobrightApplyPattern: 'auto[\\s-]?apply',
   jobrightCardSelector: '',
   jobrightPerRun: 15,
@@ -72,12 +75,11 @@ export const EMPTY_PROFILE: Profile = {
   skills: '',
   certifications: '',
   spokenLanguages: '',
-  targetTitles: '',
+  skillsNo: '',
   seniority: '',
   salaryFloor: '',
   salaryTarget: '',
   salaryCurrency: 'USD',
-  workModes: '',
   employmentTypes: '',
   timezone: '',
   privateNotes: '',
@@ -101,7 +103,7 @@ export const EMPTY_PROFILE: Profile = {
   resumeFileData: '',
 };
 
-export const PREF_KEYS = ['titleInclude', 'titleExclude', 'locationInclude', 'remoteOnly', 'minScore', 'senderSignature'] as const satisfies readonly (keyof ProfilePrefs)[];
+export const PREF_KEYS = ['target', 'titleInclude', 'titleExclude', 'minScore', 'senderSignature', 'startupMaxSize', 'startupMaxAge', 'outreach'] as const satisfies readonly (keyof ProfilePrefs)[];
 
 /** Row ids are scoped per profile; the first profile keeps bare ids so old data stays valid. */
 export const scopedId = (profileId: string, key: string) => (profileId === DEFAULT_PROFILE_ID ? key : `${profileId}~${key}`);
@@ -185,10 +187,65 @@ export async function removeProfile(id: string) {
   await store().remove(pkey(id));
 }
 
+const SECRETS = ['openaiKey', 'apolloKey', 'hunterKey', 'rocketreachKey', 'contactoutKey'] as const satisfies readonly (keyof Settings)[];
+
+export interface SetupBackup {
+  profileIds: string[];
+  activeProfile: string;
+  profiles: Profile[];
+  settings: Record<string, unknown>;
+}
+
+/**
+ * The profiles and settings for a backup file, so a restore on another
+ * computer brings back the people and not only their jobs. API keys are left
+ * out: a backup file gets copied around, a key should not travel with it.
+ */
+export async function exportSetup(): Promise<SetupBackup> {
+  const profiles = await listProfiles();
+  const settings = { ...(((await store().get('settings')).settings ?? {}) as Record<string, unknown>) };
+  for (const k of SECRETS) delete settings[k];
+  delete settings.autopilot; // never starts applying by itself on the computer it is restored to
+  return { profileIds: profiles.map((p) => p.id), activeProfile: await getActiveProfileId(), profiles, settings };
+}
+
+/**
+ * Put profiles and settings from a backup back. A profile that already holds
+ * something here is kept as it is; settings typed here win over the backup's.
+ * Returns how many profiles were restored.
+ */
+export async function importSetup(b: Partial<SetupBackup> | undefined): Promise<number> {
+  if (!b || !Array.isArray(b.profiles)) return 0;
+  const ids = await profileIds();
+  let n = 0;
+  for (const p of b.profiles) {
+    if (!p?.id) continue;
+    const cur = ids.includes(p.id) ? await getProfile(p.id) : undefined;
+    if (cur && (cur.firstName || cur.resumeText || cur.work.length)) continue;
+    await store().set({ [pkey(p.id)]: { ...EMPTY_PROFILE, ...p, prefs: p.prefs ?? {} } });
+    if (!ids.includes(p.id)) ids.push(p.id);
+    n++;
+  }
+  const mine = ((await store().get('settings')).settings ?? {}) as Record<string, unknown>;
+  const theirs = { ...(b.settings ?? {}) };
+  delete theirs.autopilot;
+  await store().set({ profileIds: ids, settings: { ...theirs, ...mine } });
+  return n;
+}
+
+/** Older versions had three tick boxes for outreach: keep what the person had chosen there. */
+function oldOutreach(old: Record<string, unknown>): Settings['outreach'] {
+  if (old.autoFindContacts === false || old.autoDraftOutreach === false) return 'off';
+  return old.autoSendOutreach === false ? 'draft' : DEFAULT_SETTINGS.outreach;
+}
+
 /** Global settings with the profile's own preferences (job filters, signature) laid on top. */
 export async function getSettings(profileId?: string): Promise<Settings> {
   const [{ settings }, profile] = await Promise.all([store().get('settings'), getProfile(profileId)]);
-  return { ...DEFAULT_SETTINGS, ...(settings ?? {}), ...profile.prefs };
+  const stored = (settings ?? {}) as Record<string, unknown>;
+  const s: Settings = { ...DEFAULT_SETTINGS, outreach: oldOutreach(stored), ...stored, ...profile.prefs, country: profile.country };
+  // Autopilot works unattended, so it always submits by itself.
+  return s.autopilot ? { ...s, applyMode: 'auto' } : s;
 }
 
 /** Saves a change where it belongs: per-profile preferences on the active profile, the rest globally. */
@@ -221,6 +278,22 @@ export const csv =(s: string) =>
 /** A resume can be attached when there is an uploaded file or enough history to write one. */
 export const hasResume = (p: Profile) => !!p.resumeFileData || p.work.some((w) => w.company && w.title);
 
+/**
+ * What autopilot needs before it may apply by itself. Nearly every form asks
+ * about work authorization, sponsorship and pay, and those are answered from
+ * the profile only: without them every application would stop and wait.
+ */
+export function autopilotGaps(p: Profile): string[] {
+  return [
+    !p.firstName && 'your name',
+    !p.email && 'your email',
+    !p.prefs.target && 'a target role',
+    !hasResume(p) && 'a resume or work history',
+    (!p.authorizedToWork || !p.requiresSponsorship) && 'the two work authorization answers',
+    !p.salaryFloor && !p.salaryTarget && 'a salary floor or target',
+  ].filter((x): x is string => !!x);
+}
+
 /** What is still missing from a profile, most important first. */
 export function profileGaps(p: Profile): string[] {
   const g: string[] = [];
@@ -235,7 +308,7 @@ export function profileGaps(p: Profile): string[] {
   if (!p.authorizedToWork || !p.requiresSponsorship) g.push('Work authorization answers');
   if (!p.salaryFloor || !p.salaryTarget) g.push('Salary floor and target');
   if (!p.linkedin) g.push('LinkedIn');
-  if (!p.targetTitles.trim()) g.push('Target roles');
+  if (!p.prefs.target) g.push('Target role');
   return g;
 }
 export const profileCompleteness = (p: Profile) => Math.round(((12 - profileGaps(p).length) / 12) * 100);
