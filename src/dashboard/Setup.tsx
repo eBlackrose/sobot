@@ -166,7 +166,7 @@ export function SettingsTab() {
           <Pick value={s.outreachTone} choices={TONE} empty={null} onChange={(v) => up({ outreachTone: v })} />
         </Field>
       </div>
-      <Field label="Email signature" hint="Empty = name, LinkedIn and phone from your profile">
+      <Field label="Email signature" hint="Empty = name, LinkedIn and portfolio from your profile. No phone number.">
         <textarea rows={3} value={s.senderSignature} onChange={(e) => up({ senderSignature: e.target.value })} />
       </Field>
       {check('emailWarmup', 'Start new addresses slowly: 5 a day in the first week, 10 in the second, then the full limit')}

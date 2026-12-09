@@ -78,3 +78,46 @@ describe('careful email sending', () => {
     expect(inSendWindow({ ...s, emailBusinessHours: false }, new Date(2026, 5, 6, 23, 0))).toBe(true);
   });
 });
+
+import { audience, emailProblems, pickShape, SHAPES, signature } from '../../src/shared/email';
+
+describe('writing an email for one person', () => {
+  it('tells a founder, an engineering lead, a recruiter and a teammate apart', () => {
+    expect(audience('Co-Founder & CEO')).toBe('founder');
+    expect(audience('VP of Engineering')).toBe('engineering');
+    expect(audience('Senior Technical Recruiter')).toBe('recruiter');
+    expect(audience('Software Engineer')).toBe('peer');
+    expect(audience('Office Manager')).toBe('other');
+    expect(audience(undefined)).toBe('other');
+  });
+
+  it('picks a shape that suits the reader and that no colleague has been sent', () => {
+    const first = pickShape('CTO', 'c1');
+    expect(first.for).toContain('engineering');
+    const second = pickShape('Head of Engineering', 'c2', [first.id]);
+    expect(second.id).not.toBe(first.id);
+    const third = pickShape('Engineering Manager', 'c3', [first.id, second.id]);
+    expect([first.id, second.id]).not.toContain(third.id);
+    expect(pickShape('Recruiter', 'c4').for).toContain('recruiter');
+    // Every shape used up: still returns one that suits the reader.
+    expect(pickShape('Recruiter', 'c5', SHAPES.map((x) => x.id)).for).toContain('recruiter');
+  });
+
+  it('signs with name, LinkedIn and portfolio, never the phone number', () => {
+    const p = { firstName: 'Ada', lastName: 'Lovelace', linkedin: 'https://linkedin.com/in/ada', portfolio: 'https://ada.example.com', phone: '+1 555 0100' };
+    expect(signature(p)).toBe('Ada Lovelace\nhttps://linkedin.com/in/ada\nhttps://ada.example.com');
+    expect(signature({ ...p, portfolio: '' })).toBe('Ada Lovelace\nhttps://linkedin.com/in/ada');
+    expect(signature(p, 'Ada\nada.example.com')).toBe('Ada\nada.example.com');
+  });
+
+  it('finds the habits that make an email read as machine-written', () => {
+    const stiff = 'Hi Grace,\n\nI just applied for the Frontend Engineer role at Web3 Co. Building interfaces is closely aligned with my experience.\n\nAt Acme I shipped a recovery interface in seven weeks, reducing investigation time from 32 to 13 minutes across 11 workspaces. At Initech I built billing for 8 million records daily.\n\nI\'d like to bring that same ownership to Web3 Co.';
+    const found = emailProblems(stiff, ['Web3 Co', 'Frontend Engineer']).join(' | ');
+    expect(found).toMatch(/metrics/);
+    expect(found).toMatch(/aligns with/);
+    expect(found).toMatch(/like to bring/);
+    const plain = 'Hi Grace,\n\nI applied for the Frontend Engineer role at Web3 Co this morning. Your posting talks about making failed runs easier to trace, which is most of what I did at Acme last year: I built the screen people use to see where a run broke and pick it up again.\n\nWould you be up for a short chat if that sounds useful?';
+    expect(emailProblems(plain, ['Web3 Co', 'Frontend Engineer'])).toEqual([]);
+    expect(emailProblems('one two three four', [], 3)[0]).toMatch(/4 words/);
+  });
+});

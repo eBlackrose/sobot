@@ -21,7 +21,10 @@ export async function draftFor(jobId: string, contactId: string, step = 0, appro
   if (contact.doNotContact) throw new Error(`${contact.name} is marked do-not-contact`);
   const [profile, s] = await Promise.all([getProfile(job.profileId), getSettings(job.profileId)]);
   const prior = (await d.getAllFromIndex('outreach', 'contactId', contactId)).filter((o) => o.status === 'sent').sort((a, b) => (b.sentAt ?? 0) - (a.sentAt ?? 0))[0];
-  const { subject, body } = await draftOutreach(job, contact, profile, s, step > 0 && prior ? { subject: prior.subject, body: prior.body } : undefined);
+  // What colleagues at the same company were already sent, so this one is built and worded differently.
+  const mates = new Set((await d.getAll('contacts')).filter((c) => c.profileId === job.profileId && c.id !== contactId && (contact.domain ? c.domain === contact.domain : c.company === contact.company)).map((c) => c.id));
+  const others = step > 0 ? [] : (await d.getAll('outreach')).filter((o) => o.profileId === job.profileId && o.step === 0 && mates.has(o.contactId)).sort((a, b) => b.createdAt - a.createdAt);
+  const { subject, body, shape } = await draftOutreach(job, contact, profile, s, step > 0 && prior ? { subject: prior.subject, body: prior.body } : undefined, others);
   const o: Outreach = {
     id: uid(),
     profileId: job.profileId,
@@ -30,6 +33,7 @@ export async function draftFor(jobId: string, contactId: string, step = 0, appro
     to: contact.email,
     subject: step > 0 && prior ? `Re: ${prior.subject.replace(/^(re:\s*)+/i, '')}` : subject,
     body,
+    shape,
     status: approved ? 'approved' : 'draft',
     createdAt: Date.now(),
     step,

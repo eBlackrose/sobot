@@ -2,6 +2,7 @@ import { chat, obj } from './llm';
 import { evidence, jobLine } from '../shared/resume';
 import { TARGETS } from '../shared/target';
 import { companyInfo, infoLine } from '../shared/startup';
+import { audience, AUDIENCE_NOTE, emailProblems, pickShape, signature } from '../shared/email';
 import type { Contact, Job, JobAnalysis, Profile, Settings, TailoredResume } from '../shared/types';
 
 const clip = (s: string | undefined, n: number) => (s ?? '').slice(0, n);
@@ -102,28 +103,68 @@ Open with something specific about the company or role, not "I am writing to app
   });
 }
 
+export interface OutreachDraft {
+  subject: string;
+  body: string;
+  shape?: string;
+}
+
+/**
+ * Write one email for one person. First emails follow a shape picked for the reader, and the
+ * draft is checked for machine-sounding habits and rewritten once when it has them.
+ * `others` are emails already written to colleagues at the same company.
+ */
 export async function draftOutreach(
   job: Job,
   contact: Contact,
   profile: Profile,
   s: Settings,
   followUpOf?: { subject: string; body: string },
-): Promise<{ subject: string; body: string }> {
-  const res = await chat<{ subject: string; body: string }>({
-    system: `Write a cold email from a job candidate to a person at a startup they just applied to.
+  others: { shape?: string; body: string }[] = [],
+): Promise<OutreachDraft> {
+  const who = audience(contact.title);
+  const shape = followUpOf ? undefined : pickShape(contact.title, contact.id, others.map((o) => o.shape ?? ''));
+  const sig = signature(profile, s.senderSignature);
+  const maxWords = followUpOf ? 60 : 110;
+  const a = job.analysis;
+  const system = `You write an email for a job candidate to one person at a company they just applied to. It must read as if the candidate typed it in two minutes, for this one person.
 ${TRUTH_RULES}
 Tone: ${s.outreachTone}.
-- Address the recipient by first name. Adapt the angle to their role: founders/CEO care about impact and speed, CTO/engineering leaders about technical depth, recruiters about fit and logistics.
-- Say you applied for the role, give one or two concrete, relevant proof points from the resume, and make one low-effort ask (a quick look at the application or a short chat).
-- Subject: under 7 words, specific, lowercase-friendly, no clickbait.
-- No "I hope this email finds you well", no "excited", no em dashes, no bullet lists, no placeholders like [Company].
-- Do not include a signature; it is appended separately.
-${followUpOf ? '- This is a FOLLOW-UP to the earlier email below, sent with no reply. 2-3 sentences, add one new useful detail, do not guilt-trip. Subject must be exactly the earlier subject prefixed with "Re: ".' : ''}`,
-    user: `<candidate>\n${candidateBlock(profile)}\n</candidate>\n\n<recipient>\nName: ${contact.name}\nTitle: ${contact.title ?? ''}\nCompany: ${contact.company}\n</recipient>\n\n<job>\nCompany: ${job.company}\nTitle: ${job.title}\nURL: ${job.url}\n${clip(job.description, 4000)}\n</job>${followUpOf ? `\n\n<earlier_email>\nSubject: ${followUpOf.subject}\n${followUpOf.body}\n</earlier_email>` : ''}`,
-    schema: { name: 'email', schema: obj({ subject: { type: 'string' }, body: { type: 'string' } }) },
-  });
-  const sig = s.senderSignature.trim() || [`${profile.firstName} ${profile.lastName}`.trim(), profile.linkedin, profile.phone].filter(Boolean).join('\n');
-  return { subject: res.subject.trim(), body: `${res.body.trim()}\n\n${sig}` };
+
+The reader: ${AUDIENCE_NOTE[who]}
+${followUpOf
+    ? 'This is a FOLLOW-UP to the earlier email below, which got no reply. Two or three sentences. Do not repeat the first email and do not guilt-trip ("just checking in", "bumping this"). Add one small new thing: a detail about your work that fits the role, or an offer to send something. Subject must be exactly the earlier subject prefixed with "Re: ".'
+    : `How to build this one: ${shape!.how}`}
+
+How it should sound:
+- Like a person, not a cover letter. Short plain sentences of uneven length, contractions, everyday words. It is fine to start a sentence with "I".
+- Make it about this company and this role: use one concrete detail from the posting or the company facts (what they build, their stage, their industry, a problem they name). Say it in your own words; never quote their marketing back to them.
+- At most one figure in the whole email, and none is often better. Describe the work in words ("cut the time people spent digging through failed runs by more than half") instead of stacking numbers. Never two metrics in a row.
+- Mention at most one employer and one piece of work. Do not summarise the resume.
+- Do not use: "aligns with", "closely aligned", "I'd like to bring", "that same focus/ownership", "excited", "passionate", "throughout my career", "resonates", "strong fit", or any buzzword. No flattery.
+- No "I hope this email finds you well", no long dashes, no bullet lists, no placeholders like [Company], no "Best regards".
+- Greet with "Hi <first name>," on its own line. ${followUpOf ? '20 to 55 words.' : '45 to 95 words.'}
+- Subject: under 7 words, lower case except names, specific, reads like a person wrote it.
+- Do not include a signature; it is appended separately.`;
+  const user = `<candidate>\n${candidateBlock(profile)}\n</candidate>\n\n<recipient>\nName: ${contact.name}\nTitle: ${contact.title ?? ''}\nCompany: ${contact.company}\n</recipient>\n\n<job>\nCompany: ${job.company}\nTitle: ${job.title}\nURL: ${job.url}\nCompany facts: ${infoLine(companyInfo({ companyInfo: job.companyInfo, notes: job.notes }))}${a?.summary ? `\nWhat the job is: ${a.summary}` : ''}\n${clip(job.description, 4000)}\n</job>${
+    followUpOf ? `\n\n<earlier_email>\nSubject: ${followUpOf.subject}\n${followUpOf.body}\n</earlier_email>` : ''
+  }${
+    others.length
+      ? `\n\n<already_sent_to_colleagues>\nThese went to other people at the same company, who may compare notes. Use a different piece of the candidate's background, a different opening and a different ask.\n${others.slice(0, 3).map((o) => o.body.replace(sig, '').trim()).join('\n---\n')}\n</already_sent_to_colleagues>`
+      : ''
+  }`;
+  const schema = { name: 'email', schema: obj({ subject: { type: 'string' }, body: { type: 'string' } }) };
+  let res = await chat<{ subject: string; body: string }>({ system, user, schema });
+  const problems = emailProblems(res.body, [job.company, job.title], maxWords);
+  if (problems.length) {
+    // One rewrite only: each request to the ChatGPT tab is slow.
+    res = await chat<{ subject: string; body: string }>({
+      system,
+      user: `${user}\n\n<draft_to_fix>\nSubject: ${res.subject}\n${res.body}\n</draft_to_fix>\n\nThe draft above sounds machine-written: ${problems.join('; ')}. Write it again so a person would have typed it. Keep what is true, drop what is not needed.`,
+      schema,
+    });
+  }
+  return { subject: res.subject.trim(), body: `${res.body.trim()}\n\n${sig}`, shape: shape?.id };
 }
 
 type AnalysisFacts = Omit<JobAnalysis, 'analyzedAt' | 'salaryAsk' | 'salaryReason'>;

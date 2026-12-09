@@ -178,7 +178,7 @@ function stubs() {
     if (name === 'email') {
       const first = ((user.match(/<recipient>\nName: (\S+)/) ?? [])[1] ?? 'there');
       const follow = /<earlier_email>/.test(user);
-      return { subject: follow ? 'Re: full stack role' : `full stack role at ${company}`, body: follow ? `Hi ${first}, a short follow-up on my application. Since then I wrote up how we moved releases from 2 hours to 15 minutes; happy to share it.` : `Hi ${first},\n\nI applied for the engineering role at ${company} today. At Acme Payments I built the billing dashboard 4,000 merchants use and the GraphQL API behind it.\n\nWould you have ten minutes to look at my application?` };
+      return { subject: follow ? 'Re: full stack role' : `full stack role at ${company}`, body: follow ? `Hi ${first}, a short follow-up on my application. I wrote up how we made releases much quicker at Acme Payments. Happy to send it over.` : `Hi ${first},\n\nI applied for the engineering role at ${company} today. At Acme Payments I built the billing dashboard merchants use every day, and the GraphQL API behind it.\n\nWould you have ten minutes to look at my application?` };
     }
     if (name === 'score') return { score: 80, reason: 'Meets the stack and level.' };
     if (name === 'letter') return `${company} is building what I spent four years on at Acme Payments.\n\nI built the billing dashboard and the GraphQL API behind it.\n\nAda Lovelace`;

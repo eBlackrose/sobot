@@ -208,6 +208,8 @@ export interface Outreach {
   gmailThreadId?: string;
   /** 0 = first email, 1+ = follow-ups. */
   step: number;
+  /** Which way of building a first email was used (`SHAPES` in email.ts), so colleagues get different ones. */
+  shape?: string;
   error?: string;
   /** The person approved this one after it was held back for an unverified address: send it as it is. */
   anyway?: boolean;
