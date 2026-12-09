@@ -90,6 +90,7 @@ export type Msg =
   | { type: 'outreach.send'; id: string }
   | { type: 'outreach.sendApproved' }
   | { type: 'gmail.connect' }
+  | { type: 'inbox.check' }
   | { type: 'profile.fill'; id: string }
   | { type: 'profile.switch'; id: string }
   | { type: 'profile.delete'; id: string }

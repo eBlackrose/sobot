@@ -73,6 +73,8 @@ export interface Job {
   applyUrl?: string;
   /** The tab the bot left open with this job's form filled in, when it needs the person. Gone after a browser restart. */
   formTab?: number;
+  /** When the inbox was last searched for an answer to this application. */
+  mailCheckedAt?: number;
   description?: string;
   salary?: string;
   postedAt?: number;
@@ -209,6 +211,14 @@ export interface Outreach {
   error?: string;
   /** The person approved this one after it was held back for an unverified address: send it as it is. */
   anyway?: boolean;
+  /** On the first email: when the inbox was last looked at for an answer. */
+  checkedAt?: number;
+  /** On the first email: when a person answered. */
+  repliedAt?: number;
+  /** On the first email: an automatic "I am away" reply came in then; the follow-up counts its days from here. */
+  awayAt?: number;
+  /** On the first email: why no follow-up will be sent (bounced, you took over, too late). Shown as it is. */
+  stop?: string;
 }
 
 /** A remembered answer to an application question. User-confirmed answers always beat AI ones. */

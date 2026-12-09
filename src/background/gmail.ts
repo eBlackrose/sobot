@@ -1,6 +1,11 @@
+import type { Mail } from '../shared/mail';
 import { getProfile, getSettings } from '../shared/settings';
 
-const SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+const READ = 'https://www.googleapis.com/auth/gmail.readonly';
+/** Send email, and read the inbox to see who answered. Nothing is ever changed or deleted in the mailbox. */
+const SCOPE = `https://www.googleapis.com/auth/gmail.send ${READ}`;
+
+export const NO_READ = 'Sobot cannot read your inbox, so it cannot see who answered. Open Emails in the dashboard, press Connect Gmail and tick the box that lets Sobot read email when Google asks.';
 
 /**
  * OAuth via launchWebAuthFlow so the client ID is a setting, not baked into
@@ -23,11 +28,13 @@ export function signInHelp(error: string): string {
 }
 
 /** Each profile signs in to its own Gmail account, so mail always leaves from the right person. */
-async function getToken(interactive: boolean, profileId?: string): Promise<string> {
+async function getToken(interactive: boolean, profileId?: string, read = false): Promise<string> {
   const profile = await getProfile(profileId);
   const key = tokenKey(profile.id);
-  const cached = (await chrome.storage.session.get(key))[key] as { token: string; exp: number } | undefined;
-  if (cached && cached.exp > Date.now() + 60_000) return cached.token;
+  const cached = (await chrome.storage.session.get(key))[key] as { token: string; exp: number; read?: boolean } | undefined;
+  if (cached && cached.exp > Date.now() + 60_000 && (cached.read || !read)) return cached.token;
+  // Reading was not allowed at the last sign-in: only the person can change that, with the Connect button.
+  if (cached && cached.exp > Date.now() + 60_000 && cached.read === false && !interactive) throw new Error(NO_READ);
   const { googleClientId } = await getSettings(profile.id);
   if (!googleClientId) throw new Error('Gmail is not set up yet: there is no Google client ID. Open Emails in the dashboard and follow the steps there.');
   const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -45,7 +52,10 @@ async function getToken(interactive: boolean, profileId?: string): Promise<strin
   const frag = new URLSearchParams(new URL(redirect ?? '').hash.slice(1));
   const token = frag.get('access_token');
   if (!token) throw new Error(signInHelp(frag.get('error') ?? 'no token returned'));
-  await chrome.storage.session.set({ [key]: { token, exp: Date.now() + Number(frag.get('expires_in') ?? 3600) * 1000 } });
+  // Google lets the person untick single permissions: note whether reading was allowed.
+  const canRead = (frag.get('scope') ?? '').includes(READ);
+  await chrome.storage.session.set({ [key]: { token, exp: Date.now() + Number(frag.get('expires_in') ?? 3600) * 1000, read: canRead } });
+  if (read && !canRead) throw new Error(NO_READ);
   return token;
 }
 
@@ -101,4 +111,42 @@ export async function sendMail(to: string, subject: string, body: string, thread
   if (res.status === 401) await chrome.storage.session.remove(tokenKey((await getProfile(profileId)).id));
   if (!res.ok) throw new Error(`Gmail send failed ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return res.json();
+}
+
+type GmailMessage = { id: string; threadId?: string; labelIds?: string[]; snippet?: string; internalDate?: string; payload?: { headers?: { name: string; value: string }[] } };
+
+const HEADERS = ['From', 'Subject', 'Auto-Submitted', 'Precedence', 'X-Autoreply', 'X-Autorespond', 'X-Failed-Recipients', 'Content-Type'];
+const META = `format=metadata&${HEADERS.map((h) => `metadataHeaders=${h}`).join('&')}`;
+
+function toMail(m: GmailMessage): Mail {
+  const headers: Record<string, string> = {};
+  for (const h of m.payload?.headers ?? []) headers[h.name.toLowerCase()] = h.value;
+  return { id: m.id, threadId: m.threadId, at: Number(m.internalDate ?? 0), from: headers.from ?? '', subject: headers.subject ?? '', snippet: m.snippet ?? '', mine: !!m.labelIds?.includes('SENT'), headers };
+}
+
+/** Read from Gmail. Fails with a plain message when reading is not possible, so the caller holds back instead of guessing. */
+async function gmailGet<T>(path: string, profileId?: string): Promise<T> {
+  const token = await getToken(false, profileId, true).catch((e: Error) => {
+    if (/client ID/.test(e.message) || e.message === NO_READ) throw e;
+    throw new Error(NO_READ);
+  });
+  const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) await chrome.storage.session.remove(tokenKey((await getProfile(profileId)).id));
+  if (res.status === 401 || res.status === 403) throw new Error(NO_READ);
+  if (!res.ok) throw new Error(`Sobot cannot read your inbox right now (Gmail answered ${res.status}). It tries again later.`);
+  return res.json();
+}
+
+/** Every message of one conversation: sender, subject and Gmail's short preview. */
+export async function readThread(threadId: string, profileId?: string): Promise<Mail[]> {
+  const t = await gmailGet<{ messages?: GmailMessage[] }>(`threads/${encodeURIComponent(threadId)}?${META}`, profileId);
+  return (t.messages ?? []).map(toMail);
+}
+
+/** The newest emails matching a Gmail search, e.g. `from:grace@example.com after:1767600000`. */
+export async function searchMail(q: string, profileId?: string, max = 10): Promise<Mail[]> {
+  const list = await gmailGet<{ messages?: { id: string }[] }>(`messages?maxResults=${max}&q=${encodeURIComponent(q)}`, profileId);
+  const out: Mail[] = [];
+  for (const m of list.messages ?? []) out.push(toMail(await gmailGet<GmailMessage>(`messages/${m.id}?${META}`, profileId)));
+  return out;
 }

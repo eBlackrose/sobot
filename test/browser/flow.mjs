@@ -130,7 +130,7 @@ ${slug === 'captchaco' ? '<iframe src="https://www.google.com/recaptcha/api2/bfr
 // ---- stand-ins inside the background worker: the AI, the contact finder, Gmail and Google sign-in ---------------
 function stubs() {
   if (globalThis.__flow) return false;
-  const F = (globalThis.__flow = { calls: [], mails: [], outside: [], notes: [], auth: [] });
+  const F = (globalThis.__flow = { calls: [], mails: [], outside: [], notes: [], auth: [], inbox: [], read: true, reads: 0 });
   const real = globalThis.fetch.bind(globalThis);
   const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
   const ai = (name, user) => {
@@ -208,10 +208,29 @@ function stubs() {
         ] } });
       return json({ data: {} });
     }
+    if (url.startsWith('https://gmail.googleapis.com/') && !init.body) {
+      // The stand-in inbox: conversations, a search, single messages. Answers only what Gmail's metadata format gives.
+      F.reads++;
+      if (!F.read) return json({ error: { message: 'insufficient scope' } }, 403);
+      const u = new URL(url);
+      const wire = (m) => ({ id: m.id, threadId: m.threadId, labelIds: m.mine ? ['SENT'] : ['INBOX'], snippet: m.snippet ?? '', internalDate: String(m.at), payload: { headers: [{ name: 'From', value: m.from }, { name: 'Subject', value: m.subject ?? '' }, ...Object.entries(m.headers ?? {}).map(([name, value]) => ({ name, value }))] } });
+      const own = F.mails.map((m) => ({ id: m.id, threadId: m.threadId, mine: true, from: 'Ada Lovelace <ada@example.com>', subject: (m.mime.match(/^Subject: (.*)$/m) ?? [])[1] ?? '', at: m.at }));
+      const thread = u.pathname.match(/\/threads\/([^/]+)$/);
+      if (thread) return json({ messages: [...own, ...F.inbox].filter((m) => m.threadId === thread[1]).map(wire) });
+      const one = u.pathname.match(/\/messages\/([^/]+)$/);
+      if (one) return json(wire(F.inbox.find((m) => m.id === one[1])));
+      const q = u.searchParams.get('q') ?? '';
+      const from = (q.match(/from:(\S+?)[\s}]/) ?? q.match(/from:(\S+)$/) ?? [])[1];
+      const after = Number((q.match(/after:(\d+)/) ?? [])[1] ?? 0) * 1000;
+      const phrase = (q.match(/^"([^"]+)"/) ?? [])[1];
+      const hits = F.inbox.filter((m) => m.at >= after && (from ? m.from.toLowerCase().includes(from.toLowerCase() + '>') || m.from.toLowerCase().endsWith(from.toLowerCase()) : phrase ? `${m.from} ${m.subject} ${m.snippet}`.includes(phrase) : false));
+      return json({ messages: hits.map((m) => ({ id: m.id })) });
+    }
     if (url.startsWith('https://gmail.googleapis.com/')) {
       const raw = JSON.parse(init.body).raw.replace(/-/g, '+').replace(/_/g, '/');
-      F.mails.push({ at: Date.now(), auth: init.headers.Authorization, mime: atob(raw), threadId: JSON.parse(init.body).threadId });
-      return json({ id: `m${F.mails.length}`, threadId: JSON.parse(init.body).threadId ?? `t${F.mails.length}` });
+      const id = `m${F.mails.length + 1}`;
+      F.mails.push({ id, at: Date.now(), auth: init.headers.Authorization, mime: atob(raw), threadId: JSON.parse(init.body).threadId ?? `t${F.mails.length + 1}` });
+      return json({ id, threadId: F.mails.at(-1).threadId });
     }
     if (url.startsWith('https://api.lever.co/')) return json({}, 404);
     F.outside.push(url);
@@ -219,7 +238,7 @@ function stubs() {
   };
   chrome.identity.launchWebAuthFlow = async (o) => {
     F.auth.push(o.interactive ? 'window shown' : 'silent');
-    return 'https://test.chromiumapp.org/#access_token=test-token&expires_in=3600';
+    return `https://test.chromiumapp.org/#access_token=test-token&expires_in=3600&scope=${encodeURIComponent('https://www.googleapis.com/auth/gmail.send' + (F.read ? ' https://www.googleapis.com/auth/gmail.readonly' : ''))}`;
   };
   chrome.notifications.create = (o, cb) => {
     F.notes.push(`${o.title}: ${o.message}`);
@@ -495,19 +514,82 @@ check('7.2 the day\'s count is right, and the top bar says why applying waits', 
   check('7.3 the form of a job already applied to is not filled again', got.ok && got.data.alreadyApplied === true && (await again.inputValue('input[name="name"]')) === '', c);
   await again.close();
 }
-// Follow-up after the waiting days, and none for someone who answered.
+// Follow-ups: the inbox decides. Each case below is one person Sobot wrote to.
 {
+  const sw = (fn, arg) => worker().evaluate(fn, arg);
+  const mailIn = (m) => sw((x) => globalThis.__flow.inbox.push({ id: `in${globalThis.__flow.inbox.length + 1}`, at: Date.now(), ...x }), m);
+  const daily = async () => {
+    await arm();
+    await sw(() => chrome.alarms.create('daily', { when: Date.now() + 500 }));
+  };
   const sent = (await rows('outreach')).filter((o) => o.status === 'sent');
-  for (const o of sent) await put('outreach', { ...o, sentAt: Date.now() - 6 * 86_400_000, status: o === sent[0] ? 'replied' : 'sent' });
-  await arm();
-  await worker().evaluate(() => chrome.alarms.create('daily', { when: Date.now() + 500 }));
-  let ups = [];
-  for (let i = 0; i < 40; i++) {
+  for (const o of sent) await put('outreach', { ...o, sentAt: Date.now() - 6 * 86_400_000 });
+  const dom = (o) => o.to.split('@')[1];
+  const groups = [...new Set(sent.map(dom))].map((d) => sent.filter((o) => dom(o) === d)).sort((x, y) => x.length - y.length);
+  const [two, three] = groups;
+  const [answers, colleague] = two;
+  const [bounces, away, quiet] = three;
+  const ups = async () => (await rows('outreach')).filter((o) => o.step === 1);
+  const first = async (o) => (await rows('outreach')).find((x) => x.id === o.id);
+  say(`  ${sent.length} first emails: ${two.length} at ${dom(two[0])}, ${three.length} at ${dom(three[0])}`);
+
+  // 1. Reading the inbox is not allowed: nothing may be sent blind.
+  await sw(() => { globalThis.__flow.read = false; return chrome.storage.session.remove('gmailToken:default'); });
+  const mailsBefore = (await F()).mails.length;
+  await daily();
+  await dash.waitForTimeout(6000);
+  const blind = await F();
+  check('7.4 when the inbox cannot be read, no follow-up is written or sent, and the person is told', (await ups()).length === 0 && blind.mails.length === mailsBefore && blind.notes.some((n) => /Follow-ups are waiting/.test(n)), `${(await ups()).length} follow-ups; ${blind.notes.filter((n) => /Follow-ups/.test(n)).join(' | ')}`);
+
+  // 2. The inbox is readable again and holds an answer, a bounce, an automatic reply.
+  await sw(() => { globalThis.__flow.read = true; return chrome.storage.session.remove('gmailToken:default'); });
+  await mailIn({ threadId: answers.gmailThreadId, from: `Answering Person <${answers.to}>`, subject: `Re: ${answers.subject}`, snippet: 'Thanks for reaching out. Happy to talk next week.' });
+  await mailIn({ threadId: bounces.gmailThreadId, from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>', subject: 'Delivery Status Notification (Failure)', snippet: `Address not found. Your message wasn't delivered to ${bounces.to}`, headers: { 'X-Failed-Recipients': bounces.to } });
+  await mailIn({ threadId: away.gmailThreadId, from: `Away Person <${away.to}>`, subject: `Automatic reply: ${away.subject}`, snippet: 'I am out of the office until Monday.', headers: { 'Auto-Submitted': 'auto-replied' } });
+  await daily();
+  let list = [];
+  for (let i = 0; i < 60; i++) {
     await dash.waitForTimeout(1000);
-    ups = (await rows('outreach')).filter((o) => o.step === 1);
-    if (ups.length >= sent.length - 1) break;
+    list = await ups();
+    if (list.length >= 2 && list.some((o) => o.status === 'sent')) break;
   }
-  check('7.4 a follow-up is written for sent emails without a reply, in the same thread, and not for the person who replied', ups.length === sent.length - 1 && ups.every((o) => /^Re: /.test(o.subject) && o.gmailThreadId) && !ups.some((o) => o.contactId === sent[0].contactId), `${ups.length} follow-ups: ${ups.map((o) => `${o.to} ${o.status}`).join(', ')}`);
+  const by = (o) => list.filter((u) => u.contactId === o.contactId);
+  const contacts = await rows('contacts');
+  const f1 = await F();
+  check('7.5 someone who answered gets no follow-up and is marked as answered, and the person is told', (await first(answers)).status === 'replied' && by(answers).length === 0 && f1.notes.some((n) => /answered/.test(n)), `${(await first(answers)).status}; ${f1.notes.filter((n) => /answered/.test(n)).join(' | ')}`);
+  check('7.6 a bounced address gets no follow-up and is never used again', by(bounces).length === 0 && /bounced/.test((await first(bounces)).stop ?? '') && contacts.find((c) => c.id === bounces.contactId)?.emailStatus === 'invalid', (await first(bounces)).stop);
+  check('7.7 an automatic "away" reply is not an answer: the follow-up waits and counts from it', by(away).length === 0 && (await first(away)).awayAt > 0 && (await first(away)).status === 'sent', `awayAt ${(await first(away)).awayAt}`);
+  check('7.8 after a colleague at the same company answered, the follow-up is written but held for the person', by(colleague).length === 1 && by(colleague)[0].status === 'draft' && /^Held: .* at the same company wrote/.test(by(colleague)[0].error ?? ''), `${by(colleague)[0]?.status}: ${by(colleague)[0]?.error}`);
+  const q = by(quiet)[0];
+  const qMail = f1.mails.filter((m) => m.threadId === quiet.gmailThreadId);
+  check('7.9 with no answer, one follow-up goes out in the same conversation', list.length === 2 && q?.status === 'sent' && /^Re: /.test(q.subject) && qMail.length === 2, `${list.length} follow-ups: ${list.map((o) => `${o.to} ${o.status}`).join(', ')}`);
+
+  // 3. The held one is approved by the person, and then that person answers before it is sent.
+  const held = by(colleague)[0];
+  await put('outreach', { ...held, status: 'approved', error: undefined, anyway: true });
+  await mailIn({ threadId: colleague.gmailThreadId, from: `Late Answer <${colleague.to}>`, subject: `Re: ${colleague.subject}`, snippet: 'Got it, thanks. Please stop emailing me.' });
+  await arm();
+  const sentBefore = (await F()).mails.length;
+  await call({ type: 'outreach.sendApproved' });
+  await dash.waitForTimeout(3000);
+  const late = (await rows('outreach')).find((o) => o.id === held.id);
+  check('7.10 an answer that arrives after approval still stops the follow-up, at the moment of sending', late.status === 'skipped' && (await F()).mails.length === sentBefore && (await first(colleague)).status === 'replied', `${late.status}: ${late.error}`);
+  check('7.11 "please stop emailing me" marks the person do-not-contact', (await rows('contacts')).find((c) => c.id === colleague.contactId)?.doNotContact === true);
+  // 4. Running the daily step again changes nothing: never a second follow-up.
+  await daily();
+  await dash.waitForTimeout(6000);
+  check('7.12 the daily step run again writes no second follow-up for anyone', (await ups()).length === 2 && (await F()).mails.length === sentBefore, `${(await ups()).length} follow-ups, ${(await F()).mails.length} emails`);
+  // 5. Mail about applications: an invitation and a rejection.
+  const applied = (await rows('jobs')).filter((j) => j.status === 'applied');
+  const [inv, rej] = [applied.find((j) => j.company === 'Agent Co'), applied.find((j) => j.company === 'Young Co' && /AI Engineer/.test(j.title))];
+  await mailIn({ threadId: 'ats1', from: 'Agent Co Hiring <hiring@ats.invalid>', subject: 'Agent Co: next steps', snippet: 'We would love to chat. Could you share your availability this week?' });
+  await mailIn({ threadId: 'ats2', from: 'Young Co <no-reply@ats.invalid>', subject: 'Your application for AI Engineer at Young Co', snippet: 'Thank you for your time. Unfortunately we have decided to move forward with other candidates.' });
+  await arm();
+  const said = await call({ type: 'inbox.check' });
+  const after = await rows('jobs');
+  const st = (j) => after.find((x) => x.id === j.id)?.status;
+  const other = applied.find((j) => j.company === 'Young Co' && j.id !== rej.id);
+  check('7.13 a clear invitation moves the job to interview, a clear "no" to rejected, and only the job the email names', st(inv) === 'interview' && st(rej) === 'rejected' && st(other) === 'applied' && (await F()).notes.some((n) => /wants to talk/.test(n)), `${st(inv)}, ${st(rej)}, ${st(other)}: ${said.data}`);
 }
 // The person adds the missing answer; applying carries on with the job that waited.
 {
@@ -521,7 +603,7 @@ check('7.2 the day\'s count is right, and the top bar says why applying waits', 
     if (settled(byCo('Notice Co'))) break;
   }
   const np = posts.find((p) => p.slug === 'noticeco')?.data ?? {};
-  check('7.5 with the answer in the profile, applying starts again and the waiting job is applied to', go.ok && byCo('Notice Co')?.status === 'applied' && np.notice === '2 weeks', `${go.ok ? '' : go.error} ${byCo('Notice Co')?.status} notice="${np.notice}"`);
+  check('7.14 with the answer in the profile, applying starts again and the waiting job is applied to', go.ok && byCo('Notice Co')?.status === 'applied' && np.notice === '2 weeks', `${go.ok ? '' : go.error} ${byCo('Notice Co')?.status} notice="${np.notice}"`);
 }
 clearInterval(watch);
 for (const l of timeline.filter((x) => /Notice Co/.test(x))) console.log(`  ${l}`);

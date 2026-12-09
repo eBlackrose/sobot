@@ -15,6 +15,7 @@ import { addWatch, checkAllCompanies, fetchPosting, scoreAndStore, upsertJob } f
 import { connectGmail } from './gmail';
 import { importFromJobright } from './jobrightTab';
 import { chat } from './llm';
+import { checkInbox } from './inbox';
 import { SEND_ALARM, afterApplied, draftFollowUps, draftFor, sendApproved, sendOutreach } from './outreach';
 import { analyze, ensureAnalysis, ensureResume, profileForJobAnswers, resumeFile } from './jobtools';
 import { notify } from './notify';
@@ -61,6 +62,8 @@ chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name === WATCH) {
     // With autopilot on, its own round reads the companies, then queues what it found.
     if (!(await getSettings()).autopilot) await checkAllCompanies();
+    // Who answered, and what companies wrote back.
+    await checkInbox();
   }
   else if (a.name === DAILY) await draftFollowUps();
   else if (a.name === SEND_ALARM) await sendApproved();
@@ -338,6 +341,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return sendApproved();
     case 'gmail.connect':
       return connectGmail();
+    case 'inbox.check':
+      return checkInbox(true);
     case 'profile.fill':
       return fillProfile(msg.id);
     case 'profile.switch': {

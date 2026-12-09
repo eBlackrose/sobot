@@ -21,7 +21,7 @@ function GmailSetup({ onSaved }: { onSaved: () => void }) {
   return (
     <div className="card" id="gmail-setup">
       <b>Connect Gmail: one-time setup, about 5 minutes</b>
-      <p className="muted">Google only lets an app send email with a "client ID" that belongs to a Google account. You make one for yourself, once. Sobot never sees your password, and the only thing it is allowed to do is send email.</p>
+      <p className="muted">Google only lets an app send email with a "client ID" that belongs to a Google account. You make one for yourself, once. Sobot never sees your password. It is allowed two things: send email, and read your inbox to see who answered, so nobody gets a follow-up after replying. It never changes or deletes anything in your mailbox.</p>
       <ol className="steps">
         <li>
           {link('https://console.cloud.google.com/projectcreate', 'Create a Google Cloud project')}. Any name will do, for example "Sobot". Use the Google account you will send from.
@@ -54,7 +54,7 @@ function GmailSetup({ onSaved }: { onSaved: () => void }) {
         </li>
       </ol>
       <p className="muted">
-        When you connect, Google warns that it "hasn't verified this app". That is expected for an app you made yourself: press <b>Continue</b>. If Google asks you to connect again every week, press <b>Publish app</b> on the Audience page.
+        When you connect, Google warns that it "hasn't verified this app". That is expected for an app you made yourself: press <b>Continue</b>, and tick both boxes (send email, read email) if Google shows them. If Google asks you to connect again every week, press <b>Publish app</b> on the Audience page.
       </p>
     </div>
   );
@@ -106,8 +106,9 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
     });
   useEffect(loadSettings, []);
   const { activeId } = useProfiles();
-  const token = useSession<{ exp: number }>(activeId ? `gmailToken:${activeId}` : '');
+  const token = useSession<{ exp: number; read?: boolean }>(activeId ? `gmailToken:${activeId}` : '');
   const connected = !!token && token.exp > Date.now();
+  const [inbox, setInbox] = useState('');
 
   return (
     <section>
@@ -128,6 +129,11 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
           <button onClick={() => run('gmail', { type: 'gmail.connect' })} disabled={busy === 'gmail' || !s.googleClientId} title={s.googleClientId ? undefined : 'Follow the steps below first'}>
             {busy === 'gmail' ? 'Waiting for Google…' : connected ? 'Connect again' : 'Connect Gmail'}
           </button>
+          {connected && token.read && (
+            <button disabled={busy === 'inbox'} title="Looks for answers to the emails Sobot sent and to your applications. Sobot also does this by itself every half hour." onClick={() => run<string>('inbox', { type: 'inbox.check' }).then((r) => r && setInbox(r))}>
+              {busy === 'inbox' ? 'Reading…' : 'Check inbox now'}
+            </button>
+          )}
           {drafts.length > 1 && (
             <button
               id="approve-all"
@@ -150,6 +156,12 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
       {error && <p className="err">{error}</p>}
       {ready && !s.googleClientId && s.outreach !== 'off' && <GmailSetup onSaved={loadSettings} />}
       {ready && !!s.googleClientId && !connected && s.outreach !== 'off' && <p className="muted">Setup is done. Press Connect Gmail and choose the account to send from.</p>}
+      {connected && !token.read && s.outreach !== 'off' && (
+        <p className="err" id="no-read">
+          Sobot can send email but may not read your inbox, so it cannot see who answered and no follow-up is sent. Press Connect again and tick the box that lets Sobot read email.
+        </p>
+      )}
+      {inbox && <p className="muted">{inbox}</p>}
       {note && <p className="muted">{note} Emails go out one at a time with a few minutes between them; you can close this page.</p>}
       {!rows.length && <p className="muted">Nothing here. Drafts appear after an application is recorded and contacts are found.</p>}
       {rows.map((o) => {
@@ -175,7 +187,9 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
                   <b>{o.subject}</b> <span className="muted">{ago(o.sentAt)}</span>
                 </p>
                 <pre>{o.body}</pre>
-                {o.status === 'sent' && <button onClick={() => void put({ ...o, status: 'replied' }).then(reload)}>Mark replied (stops follow-ups)</button>}
+                {o.step === 0 && <FollowUpNote o={o} />}
+                {o.error && <p className="muted">{o.error}</p>}
+                {o.status === 'sent' && !o.stop && <button onClick={() => void put({ ...o, status: 'replied' }).then(reload)}>Mark replied (stops follow-ups)</button>}
               </>
             )}
           </article>
@@ -186,13 +200,28 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
 }
 
 /** Edits are held locally and written with every action, so a save can never race a button press. */
+/** What Sobot knows about answers to a first email, in one line. */
+function FollowUpNote({ o }: { o: Outreach }) {
+  const text =
+    o.status === 'replied'
+      ? `Answered${o.repliedAt ? ` ${ago(o.repliedAt)}` : ''}. No follow-up.`
+      : o.stop
+        ? o.stop
+        : o.awayAt
+          ? `An automatic "away" reply came in ${ago(o.awayAt)}. The follow-up waits.`
+          : o.checkedAt
+            ? `No answer yet. Inbox checked ${ago(o.checkedAt)}.`
+            : '';
+  return text ? <p className="muted followup-note">{text}</p> : null;
+}
+
 function Editor({ o, busy, run, reload }: { o: Outreach; busy: string; run: ReturnType<typeof useAction>['run']; reload: () => void }) {
   const [subject, setSubject] = useState(o.subject);
   const [body, setBody] = useState(o.body);
   const cur = (patch: Partial<Outreach> = {}): Outreach => ({ ...o, subject, body, ...patch });
   const save = (patch: Partial<Outreach> = {}) => put(cur(patch)).then(reload);
   // Held back by the sender for an unverified address: approving it now is the person's decision to send it anyway.
-  const held = /could not be verified/.test(o.error ?? '');
+  const held = /could not be verified|^Held:/.test(o.error ?? '');
   return (
     <>
       <input className="wide" value={subject} onChange={(e) => setSubject(e.target.value)} onBlur={() => void save()} />

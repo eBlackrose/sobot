@@ -16,7 +16,7 @@ Then open `chrome://extensions`, turn on Developer mode, choose **Load unpacked*
 1. **AI engine** (Settings): by default the bot uses **ChatGPT in a browser tab** with your own subscription, so no API key is needed. Sign in to chatgpt.com in the same Chrome profile and press *Test ChatGPT*. The bot keeps one pinned ChatGPT tab, opens a fresh temporary chat for every request, and works through requests one at a time. Switch the engine to *OpenAI API key* if you prefer the API (faster and steadier, billed per use).
 2. **Contacts** (Settings): RocketReach and/or ContactOut keys (Apollo and Hunter are optional fallbacks).
 3. **My profile**: upload the resume as a PDF. Its text is read and the empty sections fill themselves in. Then check the sections, choose the target role (Full-stack, AI engineer or both) and add salary floor and target and work authorization.
-4. **Gmail** (for sending outreach): open *Emails* in the dashboard and follow the five steps there. They create a Google client ID of your own (about 5 minutes, once); after that *Connect Gmail* is one click.
+4. **Gmail** (for sending outreach): open *Emails* in the dashboard and follow the six steps there. They create a Google client ID of your own (about 5 minutes, once); after that *Connect Gmail* is one click. Sobot may send email and read the inbox; it never changes or deletes mail.
 
 ## How it works
 
@@ -29,6 +29,8 @@ Then open `chrome://extensions`, turn on Developer mode, choose **Load unpacked*
 | Apply queue | Opens each queued job, fills the form, and either waits for you (review mode) or submits (auto mode). A form that needs you is left open in its tab, filled as far as the bot got; *Open the form* on the job takes you to that tab. |
 | Contacts | After an application, finds decision-makers through RocketReach, then ContactOut, then Apollo and Hunter if those keys are set. |
 | Outreach | One switch per profile on the Emails page. *Off*: no contact search and no emails. *Write drafts*: one email per contact, sent only after you approve it. *Send by itself*: sent without approval while autopilot is on. Follow-ups after N days work the same way. |
+| Follow-ups | One follow-up per person, in the same conversation, after the waiting days. Before it is written and again right before it is sent, Sobot reads the inbox: no follow-up after an answer, a bounce, your own message in the conversation, a rejection or an interview; an automatic "away" reply postpones it; mail from a colleague at the same company holds it for your approval. If the inbox cannot be read, nothing is sent. |
+| Inbox | Every half hour: answers to outreach are marked, "please stop" marks the person do-not-contact, and a clear rejection or invitation moves the job to *rejected* or *interview*. Only sender, subject and Gmail's short preview are read. |
 
 ### How answers are chosen
 
