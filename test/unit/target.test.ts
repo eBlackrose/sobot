@@ -7,7 +7,7 @@ import { DECLINE, matchOption } from '../../src/shared/classify';
 import { parseJobrightPage } from '../../src/shared/jobright';
 import { DEFAULT_SETTINGS, EMPTY_PROFILE } from '../../src/shared/settings';
 import { jobVerdict } from '../../src/shared/startup';
-import { mayFit, misfit, placeOf, saysRemote, titleFits, titleMisfit } from '../../src/shared/target';
+import { abroadPlace, mayFit, misfit, placeOf, saysRemote, titleFits, titleMisfit } from '../../src/shared/target';
 import type { Job } from '../../src/shared/types';
 
 describe('target role', () => {
@@ -43,9 +43,22 @@ describe('remote only', () => {
     expect(at('Remote, United States', true, '', 'Germany')).toBe('abroad');
   });
   const job = { source: 'jobright', title: 'Full Stack Engineer', company: 'Acme', location: 'Remote, Canada', remote: true } as Job;
-  it('keeps a job in another country only when the fit is very good', () => {
-    expect(misfit({ ...job, score: 84 }, DEFAULT_SETTINGS)?.tag).toBe('Other country');
-    expect(misfit({ ...job, score: 85 }, DEFAULT_SETTINGS)).toBeUndefined();
+  it('leaves out a remote job for another country however well it fits: only US-remote jobs are kept', () => {
+    for (const score of [undefined, 40, 85, 100]) expect(misfit({ ...job, score }, DEFAULT_SETTINGS), String(score)).toEqual({ tag: 'Other country', why: 'remote, but only for people in another country' });
+    // The job in the screenshot of 2026-12-09.
+    expect(misfit({ ...job, title: 'Product Solutions Engineer', location: 'Brazil - Remote' }, DEFAULT_SETTINGS)?.tag).toBe('Other country');
+    for (const l of ['Remote - Brasil', 'São Paulo, Brazil (Remote)', 'Remote, Buenos Aires', 'Mexico City · Remote', 'Remote (Bogotá)', 'Remote - Calgary', 'Remote, Kyiv', 'Remote - Gurugram']) expect(misfit({ ...job, location: l }, DEFAULT_SETTINGS)?.tag, l).toBe('Other country');
+    // Open to the United States as well, or no place named: kept.
+    for (const l of ['Remote (US or Brazil)', 'Remote - Americas', 'Remote', 'Worldwide', 'Athens, GA (Remote)', 'Remote - Paris, TX']) expect(misfit({ ...job, location: l }, DEFAULT_SETTINGS), l).toBeUndefined();
+  });
+  it('already leaves a posting for another country out at the first look, before its text is read', () => {
+    const p = { title: 'Full Stack Engineer', remote: undefined };
+    expect(mayFit({ ...p, location: 'Brazil - Remote' }, DEFAULT_SETTINGS)).toBe(false);
+    expect(mayFit({ ...p, location: 'Remote - US' }, DEFAULT_SETTINGS)).toBe(true);
+    expect(mayFit({ ...p, location: undefined }, DEFAULT_SETTINGS)).toBe(true);
+    expect(abroadPlace('London, UK')).toBe(true);
+    expect(abroadPlace('London, United Kingdom', 'United Kingdom')).toBe(false);
+    expect(abroadPlace(undefined)).toBe(false);
   });
   it('filters new jobs out with the reason, but not one the person added by hand', () => {
     const office = { ...job, location: 'New York, NY', remote: false };

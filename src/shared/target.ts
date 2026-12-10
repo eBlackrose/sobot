@@ -8,9 +8,6 @@ export const TARGETS = {
 } as const;
 export type Target = keyof typeof TARGETS;
 
-/** A job limited to another country is kept only when it fits this well. */
-export const ABROAD_FIT = 85;
-
 const FULLSTACK = /\bfull[- ]?stack\b/i;
 const SOFTWARE = /\b(software (development )?(engineer|developer)|swe|sde|(product|founding|web|application) (\w+ )?(engineer|developer)|web developer|member of technical staff)\b/i;
 /** "Software Engineer, iOS" is a different job from a full-stack one. */
@@ -36,7 +33,7 @@ export const STATES = Object.entries(US_STATES);
 const US = new RegExp(`\\b(US|USA|U\\.S\\.A?\\.?)(?![A-Za-z])|\\b([Uu]nited [Ss]tates|[Nn]orth America|[Aa]mericas)\\b|\\b(${Object.values(US_STATES).join('|')})\\b|, ?(${Object.keys(US_STATES).join('|')})\\b`);
 const WORLD = /\b(worldwide|anywhere|global(ly)?|any country|any location)\b/i;
 const ABROAD =
-  /\b(canada|ontario|toronto|vancouver|montreal|mexico|brazil|argentina|colombia|chile|peru|latam|latin america|south america|united kingdom|uk|england|scotland|ireland|london|dublin|europe|eu|emea|eea|germany|berlin|munich|france|paris|spain|madrid|barcelona|portugal|lisbon|italy|netherlands|amsterdam|belgium|switzerland|zurich|austria|poland|warsaw|krakow|czechia|czech republic|prague|romania|bulgaria|serbia|croatia|hungary|ukraine|estonia|latvia|lithuania|greece|turkey|sweden|stockholm|norway|denmark|copenhagen|finland|israel|tel aviv|uae|dubai|saudi arabia|egypt|nigeria|kenya|south africa|africa|india|bangalore|bengaluru|hyderabad|pune|mumbai|delhi|pakistan|bangladesh|sri lanka|apac|asia|singapore|philippines|manila|vietnam|thailand|indonesia|malaysia|japan|tokyo|korea|china|hong kong|taiwan|australia|sydney|melbourne|new zealand)\b/i;
+  /\b(canada|ontario|toronto|vancouver|montreal|mexico|brazil|argentina|colombia|chile|peru|latam|latin america|south america|united kingdom|uk|england|scotland|ireland|london|dublin|europe|eu|emea|eea|germany|berlin|munich|france|paris|spain|madrid|barcelona|portugal|lisbon|italy|netherlands|amsterdam|belgium|switzerland|zurich|austria|poland|warsaw|krakow|czechia|czech republic|prague|romania|bulgaria|serbia|croatia|hungary|ukraine|estonia|latvia|lithuania|greece|turkey|sweden|stockholm|norway|denmark|copenhagen|finland|israel|tel aviv|uae|dubai|saudi arabia|egypt|nigeria|kenya|south africa|africa|india|bangalore|bengaluru|hyderabad|pune|mumbai|delhi|pakistan|bangladesh|sri lanka|apac|asia|singapore|philippines|manila|vietnam|thailand|indonesia|malaysia|japan|tokyo|korea|china|hong kong|taiwan|australia|sydney|melbourne|new zealand|brasil|s[aã]o paulo|rio de janeiro|buenos aires|bogot[aá]|medell[ií]n|uruguay|montevideo|costa rica|guatemala|panama|ecuador|venezuela|dominican republic|cdmx|mexico city|guadalajara|monterrey|calgary|ottawa|quebec|british columbia|alberta|edinburgh|glasgow|belfast|cork|galway|hamburg|frankfurt|cologne|stuttgart|vienna|brussels|rotterdam|utrecht|the hague|lyon|milan|porto|oslo|helsinki|gothenburg|tallinn|riga|vilnius|bucharest|sofia|belgrade|zagreb|budapest|slovakia|slovenia|bosnia|albania|moldova|cyprus|malta|luxembourg|iceland|kyiv|kiev|belarus|armenia|istanbul|morocco|tunisia|cairo|lagos|ghana|qatar|doha|abu dhabi|riyadh|bahrain|chennai|noida|gurgaon|gurugram|kolkata|karachi|lahore|islamabad|dhaka|colombo|nepal|jakarta|kuala lumpur|bangkok|ho chi minh|hanoi|seoul|shanghai|beijing|shenzhen|taipei|auckland|wellington|brisbane)(?![a-z0-9])/i;
 
 const isUs = (country: string) => !country.trim() || /^(us|usa|u\.s\.a?\.?|united states( of america)?|america)$/i.test(country.trim());
 
@@ -104,6 +101,9 @@ export function saysRemote(text: string): boolean {
 
 export type Place = 'remote' | 'abroad' | 'no';
 
+/** Does a place label name only somewhere outside the person's country ("Brazil - Remote", "London, UK")? False when it names no place. */
+export const abroadPlace = (location: string | undefined, country = ''): boolean => area(location ?? '', country) === 'abroad';
+
 /** Is the job remote, and may someone in this country do it? */
 export function placeOf(j: Pick<Job, 'location' | 'remote' | 'description'>, country = ''): Place {
   const loc = j.location ?? '';
@@ -132,9 +132,9 @@ export function titleMisfit(title: string, s: Rules): Misfit | undefined {
   return undefined;
 }
 
-/** First look at a posting whose text is not known yet: the title is right and nothing says it is on site or hybrid. */
+/** First look at a posting whose text is not known yet: the title is right, nothing says it is on site or hybrid, and its place is not only in another country. */
 export function mayFit(p: Pick<Job, 'title' | 'location' | 'remote'>, s: Rules): boolean {
-  return !titleMisfit(p.title, s) && p.remote !== false && !OFFICE_PLACE.test(p.location ?? '');
+  return !titleMisfit(p.title, s) && p.remote !== false && !OFFICE_PLACE.test(p.location ?? '') && !abroadPlace(p.location, s.country);
 }
 
 /** Why a job is not one this person is looking for: the title, or where it can be done. Nothing when it is. */
@@ -143,6 +143,7 @@ export function misfit(j: Pick<Job, 'title' | 'location' | 'remote' | 'descripti
   if (title) return title;
   const place = placeOf(j, s.country);
   if (place === 'no') return { tag: 'Not remote', why: 'the job is not fully remote, or does not say that it is' };
-  if (place === 'abroad' && j.score !== undefined && j.score < ABROAD_FIT) return { tag: 'Other country', why: `remote, but only from another country, and the fit is below ${ABROAD_FIT}` };
+  // Only remote jobs open to people in the person's own country: one for another country is left out however well it fits.
+  if (place === 'abroad') return { tag: 'Other country', why: 'remote, but only for people in another country' };
   return undefined;
 }

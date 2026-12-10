@@ -5,7 +5,7 @@
  */
 import { jobKeys } from './ats';
 import { BOARDS, BOARD_ALT, BOARD_SITES, boardSiteOf, siteName, type BoardSite } from './kinds';
-import { mayFit, misfit, titleMisfit, type Misfit, type Rules } from './target';
+import { abroadPlace, mayFit, misfit, titleMisfit, type Misfit, type Rules } from './target';
 import type { Board, BoardAts, FeedPace, FeedRun, FeedSkip, HostState, Job, Posting, Seen, Settings, Tier } from './types';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -679,7 +679,13 @@ export function sift(p: Posting, company: string, viewers: Viewer[], baseline: b
     if (titleMisfit(p.title, v.rules)) why = 'role';
     else if (baseline && !keepAtBaseline(p, v.followed, v.rules.feedMaxAgeDays, now)) why = 'old';
     else {
-      miss = deep ? misfit(p, v.rules) : mayFit(p, v.rules) ? undefined : { tag: 'Not remote', why: 'its place says the job is on site or hybrid' };
+      miss = deep
+        ? misfit(p, v.rules)
+        : mayFit(p, v.rules)
+          ? undefined
+          : abroadPlace(p.location, v.rules.country)
+            ? { tag: 'Other country', why: 'remote, but only for people in another country' }
+            : { tag: 'Not remote', why: 'its place says the job is on site or hybrid' };
       if (miss) why = miss.tag === 'Other country' ? 'abroad' : miss.tag === 'Other role' ? 'role' : 'place';
     }
     if (!why) {
