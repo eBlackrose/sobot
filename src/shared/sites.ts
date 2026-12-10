@@ -7,6 +7,7 @@
  * a card goes to `noteSightings`, which reads that company's own board early, and a card of a company without a known board
  * is kept as a job the person applies to on the site.
  */
+import { logoUrl } from './logo';
 import { strip } from './boards';
 import { xmlValue } from './xml';
 import { dayOf } from './feed';
@@ -32,6 +33,8 @@ export interface SiteItem {
   description?: string;
   salary?: string;
   postedAt?: number;
+  /** The company's logo picture, when the site gives one. */
+  logo?: string;
 }
 
 /** What Sobot remembers about one feed between reads. Kept in chrome.storage.local. */
@@ -228,7 +231,7 @@ const himalayas: SiteFeed = {
     const got = items(
       list(o.jobs).map(obj).map((j) => {
         const url = str(j.guid) || str(j.applicationLink).replace(/[?#].*$/, '');
-        return item({ key: lastPart(url), company: str(j.companyName), title: str(j.title), url, location: remoteIn(list(j.locationRestrictions).map(str).filter(Boolean).join(', ')), remote: true, description: text(j.description) ?? text(j.excerpt), salary: money(j.minSalary, j.maxSalary, j.currency), postedAt: when(j.pubDate) });
+        return item({ key: lastPart(url), company: str(j.companyName), title: str(j.title), url, location: remoteIn(list(j.locationRestrictions).map(str).filter(Boolean).join(', ')), remote: true, description: text(j.description) ?? text(j.excerpt), salary: money(j.minSalary, j.maxSalary, j.currency), postedAt: when(j.pubDate), logo: logoUrl(j.companyLogo) });
       }),
     );
     // The next page only while everything on this one is new. The place in the list is kept for the length of one read.
@@ -251,7 +254,7 @@ const remoteok: SiteFeed = {
   take(body) {
     must(Array.isArray(body), 'list of jobs');
     // The first row is the site's note about its terms, not a job.
-    return { items: items(list(body).map(obj).filter((j) => str(j.id)).map((j) => item({ key: str(j.id), company: str(j.company), title: str(j.position), url: str(j.url).replace(/^https:\/\/remoteok\.com/i, 'https://remoteok.com'), location: remoteIn(str(j.location)), remote: true, description: text(j.description), salary: money(j.salary_min, j.salary_max, 'USD'), postedAt: when(j.epoch) ?? when(j.date) }))) };
+    return { items: items(list(body).map(obj).filter((j) => str(j.id)).map((j) => item({ key: str(j.id), company: str(j.company), title: str(j.position), url: str(j.url).replace(/^https:\/\/remoteok\.com/i, 'https://remoteok.com'), location: remoteIn(str(j.location)), remote: true, description: text(j.description), salary: money(j.salary_min, j.salary_max, 'USD'), postedAt: when(j.epoch) ?? when(j.date), logo: logoUrl(j.company_logo) ?? logoUrl(j.logo) }))) };
   },
 };
 
@@ -333,7 +336,7 @@ const remotive: SiteFeed = {
   take(body) {
     const o = obj(body);
     must(Array.isArray(o.jobs), 'list of jobs');
-    return { items: items(list(o.jobs).map(obj).map((j) => item({ key: str(j.id), company: str(j.company_name), title: str(j.title), url: str(j.url), location: remoteIn(str(j.candidate_required_location)), remote: true, description: text(j.description), salary: str(j.salary) || undefined, postedAt: whenUtc(j.publication_date) }))) };
+    return { items: items(list(o.jobs).map(obj).map((j) => item({ key: str(j.id), company: str(j.company_name), title: str(j.title), url: str(j.url), location: remoteIn(str(j.candidate_required_location)), remote: true, description: text(j.description), salary: str(j.salary) || undefined, postedAt: whenUtc(j.publication_date), logo: logoUrl(j.company_logo) ?? logoUrl(j.company_logo_url) }))) };
   },
 };
 
@@ -350,7 +353,7 @@ const jobicy: SiteFeed = {
   take(body) {
     const o = obj(body);
     must(Array.isArray(o.jobs), 'list of jobs');
-    return { items: items(list(o.jobs).map(obj).map((j) => item({ key: str(j.id), company: str(j.companyName), title: str(j.jobTitle), url: str(j.url), location: remoteIn(str(j.jobGeo)), remote: true, description: text(j.jobDescription) ?? text(j.jobExcerpt), salary: money(j.salaryMin, j.salaryMax, j.salaryCurrency), postedAt: when(j.pubDate) }))) };
+    return { items: items(list(o.jobs).map(obj).map((j) => item({ key: str(j.id), company: str(j.companyName), title: str(j.jobTitle), url: str(j.url), location: remoteIn(str(j.jobGeo)), remote: true, description: text(j.jobDescription) ?? text(j.jobExcerpt), salary: money(j.salaryMin, j.salaryMax, j.salaryCurrency), postedAt: when(j.pubDate), logo: logoUrl(j.companyLogo) }))) };
   },
 };
 

@@ -79,6 +79,7 @@ export async function takeItems(id: string, fresh: SiteItem[], first: boolean, p
           applyUrl: i.url,
           description: i.description,
           salary: i.salary,
+          logo: i.logo,
           postedAt: i.postedAt,
           // The date a job site shows is not the employer's own.
           ...(i.postedAt ? { postedKind: 'feed' as const } : {}),

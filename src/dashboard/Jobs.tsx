@@ -23,6 +23,7 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
   const [minFit, setMinFit] = useState(0);
   const [source, setSource] = useState('');
   const [way, setWay] = useState('');
+  const [kind, setKind] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>();
   const [openId, setOpenId] = useState<string>();
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
@@ -66,13 +67,14 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
       .filter((it) => !minFit || (it.j.score ?? 0) >= minFit)
       .filter((it) => !source || it.j.source === source)
       .filter((it) => !way || applyWay(it.j) === way)
+      .filter((it) => !kind || it.verdict.kind === kind)
       .sort((a, b) => {
         const [x, y] = [value(a), value(b)];
         // Unknown always goes last, whichever way the column is sorted.
         if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1;
         return (x < y ? -1 : x > y ? 1 : 0) * (order.down ? -1 : 1);
       });
-  }, [items, shown, q, minFit, source, way, order.key, order.down]);
+  }, [items, shown, q, minFit, source, way, kind, order.key, order.down]);
 
   const led = useMemo(() => ledgerOf(data.applied), [data.applied]);
   const open = items.find((it) => it.j.id === openId);
@@ -175,6 +177,11 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
               </option>
             ))}
           </select>
+          <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind of company" title="A startup is a company inside your limits for people and age (Settings), or one known to be at an early stage. Size not known: Sobot could not tell yet.">
+            <option value="">Any company</option>
+            <option value="yes">Startups only</option>
+            <option value="unknown">Size not known</option>
+          </select>
           <select value={order.key === 'newest' ? 'newest' : sort ? 'column' : ''} onChange={(e) => setSort(e.target.value === 'newest' ? { key: 'newest', down: true } : undefined)} aria-label="Order of the list">
             <option value="">{usual === 'fit' ? 'Best fit first' : 'Last change first'}</option>
             <option value="newest">Newest first</option>
@@ -252,6 +259,11 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
                   <td className="co">
                     <Logo j={j} />
                     <b className="role">{j.title}</b>
+                    {verdict.kind === 'yes' && j.status === 'new' && (
+                      <span className="tag good" title={verdict.why}>
+                        Startup
+                      </span>
+                    )}
                     {verdict.tag && j.status === 'new' && (
                       <span className="tag bad" title={verdict.why}>
                         {verdict.tag}

@@ -31,16 +31,60 @@ export function infoFromText(text: string | undefined): CompanyInfo {
   return out;
 }
 
-/** What is known about a job's company: what was saved or typed first, then what the AI read from the posting. */
-export function companyInfo(j: Pick<Job, 'companyInfo' | 'notes' | 'analysis'>): CompanyInfo {
+const STAGE = '(pre-?seed|seed|series [a-h])';
+const STAGE_OF = new RegExp(`\\b${STAGE}[- ](?:stage|round|funded|backed|startup|company|funding|financing)\\b(?! (?:startups|companies|founders|businesses|clients|customers))`, 'i');
+const STAGE_AFTER = new RegExp(`\\b(?:raised|closed|completed|announced)\\b[^.\\n]{0,80}?\\b${STAGE}\\b`, 'i');
+const ABOUT = '(?:about |around |roughly |approximately |over |nearly |~)?';
+const SIZES = [
+  new RegExp(`\\bwe(?:'re|’re| are) (?:now |currently )?a (?:[\\w-]+,? ){0,3}?(?:team|company|startup) of ${ABOUT}(\\d{1,5})\\b`, 'i'),
+  new RegExp(`\\bwe(?:'re|’re| are) (?:now |currently )?${ABOUT}(\\d{1,5}) (?:people|employees)\\b`, 'i'),
+  new RegExp(`\\b(?:company|startup) of ${ABOUT}(\\d{1,5}) (?:people|employees)\\b`, 'i'),
+  /\b(\d{1,5})[- ]person (?:company|startup)\b/i,
+];
+const said = new Map<string, CompanyInfo>();
+
+/**
+ * What a posting says about its own company in plain words: "we're a seed-stage startup", "raised a $12M Series A",
+ * "we are a team of 14", "founded in 2023". Only wordings a company uses about itself are read: "companies with 500+
+ * employees" is about its customers, and "a team of 8" may be one team of a large firm.
+ */
+export function signsIn(text: string | undefined): CompanyInfo {
+  if (!text) return {};
+  const known = said.get(text);
+  if (known) return known;
+  const t = text.slice(0, 30_000);
+  const out: CompanyInfo = {};
+  // "Our customers raised their Series B" is about somebody else.
+  const after = STAGE_AFTER.exec(t);
+  const own = after && !/\b(customers?|clients?|portfolio|they|their)\b/i.test(t.slice(Math.max(0, after.index - 40), after.index + after[0].length)) ? after : null;
+  const stage = (STAGE_OF.exec(t) ?? own)?.[1].toLowerCase();
+  if (stage) out.stage = stage.startsWith('series') ? `Series ${stage.slice(-1).toUpperCase()}` : stage === 'seed' ? 'Seed' : 'Pre-seed';
+  else if (/\bearly[- ]stage (?:startup|company)\b/i.test(t)) out.stage = 'Early Stage';
+  for (const re of SIZES) {
+    const n = Number(re.exec(t)?.[1]);
+    if (n > 0) {
+      out.size = String(n);
+      break;
+    }
+  }
+  const founded = year(/\bfounded in (\d{4})\b/i.exec(t)?.[1]);
+  if (founded) out.founded = founded;
+  if (said.size > 5000) said.clear();
+  said.set(text, out);
+  return out;
+}
+
+/** What is known about a job's company: what was saved or typed first, then what the AI read from the posting, then what the posting says in plain words. */
+export function companyInfo(j: Pick<Job, 'companyInfo' | 'notes' | 'analysis'> & Partial<Pick<Job, 'description'>>): CompanyInfo {
+  const text = signsIn(j.description);
   const old = infoFromText(j.notes);
   const own = j.companyInfo ?? {};
   const a = j.analysis;
   return {
     ...own,
-    stage: own.stage || old.stage || a?.companyStage || undefined,
-    size: own.size || old.size || a?.companySize || undefined,
-    founded: year(own.founded) ?? old.founded ?? year(a?.companyFounded),
+    stage: own.stage || old.stage || a?.companyStage || text.stage || undefined,
+    size: own.size || old.size || a?.companySize || text.size || undefined,
+    founded: year(own.founded) ?? old.founded ?? year(a?.companyFounded) ?? text.founded,
     funding: own.funding || old.funding,
     sponsorsVisa: own.sponsorsVisa ?? old.sponsorsVisa,
   };
@@ -73,9 +117,11 @@ export function agencyReason(j: Pick<Job, 'company' | 'description' | 'companyIn
 
 /**
  * Is this company a startup by the person's own limits? "No" needs one known
- * fact over a limit; "yes" needs both size and founding year, so nothing is
+ * fact over a limit; "yes" needs both size and founding year, or a company that
+ * is known to be at an early stage (pre-seed, seed, Series A), so nothing is
  * assumed about a company we know too little about.
  */
+const EARLY = /^(pre-?seed|seed|series a|early stage)$/i;
 export function startupVerdict(c: CompanyInfo, s: Pick<Settings, 'startupMaxSize' | 'startupMaxAge'>, thisYear = new Date().getFullYear()): Verdict {
   const people = sizeMax(c.size);
   const age = c.founded ? thisYear - c.founded : undefined;
@@ -84,6 +130,7 @@ export function startupVerdict(c: CompanyInfo, s: Pick<Settings, 'startupMaxSize
   if (age !== undefined && age > s.startupMaxAge) over.push(`founded ${c.founded} (your limit is ${s.startupMaxAge} years)`);
   if (over.length) return { kind: 'no', why: over.join(', ') };
   const missing = [people === undefined && 'company size', age === undefined && 'founding year'].filter(Boolean);
+  if (missing.length && EARLY.test((c.stage ?? '').trim())) return { kind: 'yes', why: [`${c.stage!.trim()} company`, c.size && `${c.size} people`, c.founded && `founded ${c.founded}`].filter(Boolean).join(', ') };
   if (missing.length) return { kind: 'unknown', why: `${missing.join(' and ')} not known` };
   return { kind: 'yes', why: `${c.size} people, founded ${c.founded}` };
 }
