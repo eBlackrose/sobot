@@ -6,7 +6,8 @@ import { companySite } from './research';
 import { findContacts } from './contacts';
 import { followUpDue, FOLLOW_UP_TOO_LATE_DAYS } from '../shared/mail';
 import { NO_READ, searchMail, sendMail } from './gmail';
-import { colleagueNote, look, record } from './inbox';
+import { colleagueNote, look, record, sendHeldUntil } from './inbox';
+import { unreachable } from './address';
 import { notify } from './notify';
 
 const uid = () => crypto.randomUUID();
@@ -81,6 +82,13 @@ export async function afterApplied(jobId: string) {
     const d = await db();
     for (const c of contacts.sort((a, b) => a.rank - b.rank).slice(0, s.contactsPerCompany)) {
       if (!c.email || c.emailStatus === 'invalid' || c.doNotContact) continue;
+      // Checked before anything is written: no AI request for an address nothing can reach.
+      const bad = await unreachable(c.email);
+      if (bad) {
+        await d.put('contacts', { ...c, emailStatus: 'invalid' });
+        await logEvent('info', `No email written to ${c.name}: ${bad}.`, jobId);
+        continue;
+      }
       const existing = await d.getAllFromIndex('outreach', 'contactId', c.id);
       if (existing.length) continue; // one thread per person, even across several roles
       await draftFor(jobId, c.id, 0, sendsByItself(s));
@@ -145,9 +153,16 @@ export async function sendOutreach(id: string): Promise<Outreach> {
   if (o.status === 'sent' || o.status === 'sending') throw new Error('Already sent');
   const s = await getSettings(o.profileId);
   if ((await sentToday(o.profileId)) >= s.dailyEmailCap) throw new Error(`Daily email cap (${s.dailyEmailCap}) reached`);
-  if (/@(example\.(com|org|net)|test\.com)$/i.test(o.to)) throw new Error('Placeholder address, not sent');
   const contact = await d.get('contacts', o.contactId);
   if (contact?.doNotContact) throw new Error('Contact is marked do-not-contact');
+  // The last check of the address itself: one that cannot get email is taken out for good, not tried again.
+  const bad = await unreachable(o.to);
+  if (bad) {
+    const why = `Not sent: ${bad}.`;
+    await d.put('outreach', { ...o, status: 'skipped', error: why });
+    if (contact) await d.put('contacts', { ...contact, emailStatus: 'invalid' });
+    throw new Error(why);
+  }
   await inboxAllows(o);
   // Mark first: if the worker dies mid-send, the email is never sent twice.
   await d.put('outreach', { ...o, status: 'sending' });
@@ -200,6 +215,8 @@ export async function sendApproved(): Promise<string> {
     const mine = approved.filter((o) => o.profileId === pid).sort((a, b) => a.createdAt - b.createdAt);
     let line: string;
     if (s.outreach === 'off') line = `${mine.length} waiting: outreach is off. Turn it on at the top of the Emails page to send them.`;
+    else if (await sendHeldUntil(pid))
+      line = `${mine.length} waiting: Gmail blocked one of your emails as suspicious, so nothing is sent until ${new Date(await sendHeldUntil(pid)).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. Sending fewer a day helps.`;
     else if (!inSendWindow(s)) line = `${mine.length} waiting: emails go out on weekdays between 8:00 and 18:00.`;
     else {
       const all = (await d.getAll('outreach')).filter((o) => o.profileId === pid && o.sentAt);

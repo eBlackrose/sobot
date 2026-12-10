@@ -47,6 +47,17 @@ describe('what the inbox means for a follow-up', () => {
     const v = verdict(seen({ thread: [sent, mail({ from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)' }), mail({ subject: 'Out of office' })] }));
     expect(v.state).toBe('bounced');
   });
+  it('tells an email the mail service held back as suspicious from an address that does not exist', () => {
+    const daemon = 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>';
+    const held = mail({ from: daemon, subject: 'Delivery Status Notification (Failure)', snippet: "Message not delivered Your message to grace@young.example appears suspicious and wasn't delivered. Message blocked" });
+    const gone = mail({ from: daemon, subject: 'Delivery Status Notification (Failure)', snippet: "Address not found Your message wasn't delivered to grace@young.example because the address couldn't be found." });
+    expect(verdict(seen({ thread: [sent, held] }))).toEqual({ state: 'bounced', at: held.at, blocked: true });
+    expect(verdict(seen({ thread: [sent, gone] }))).toEqual({ state: 'bounced', at: gone.at });
+    // Both: the address is the surer sign.
+    expect(verdict(seen({ thread: [sent, held, gone] }))).not.toHaveProperty('blocked');
+    // A person who writes "blocked" is a person.
+    expect(verdict(seen({ thread: [sent, mail({ snippet: 'Sorry, my calendar was blocked last week.' })] })).state).toBe('replied');
+  });
   it('waits when the only answer is an automatic one, and counts the days from it', () => {
     const v = verdict(seen({ thread: [sent, mail({ subject: 'Automatic reply: away until Monday', at: T0 + 2 * DAY })] }));
     expect(v).toEqual({ state: 'away', at: T0 + 2 * DAY });

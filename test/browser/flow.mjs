@@ -68,7 +68,7 @@ const entry = (n, company, title, o = {}) => {
       coreResponsibilities: ['Build features end to end in React and Node.js', 'Own the GraphQL API and the PostgreSQL schema', 'Ship to AWS several times a day'],
       qualifications: { mustHave: ['5+ years with React and TypeScript', 'Node.js and PostgreSQL in production', 'Kubernetes'], preferredHave: ['GraphQL', 'Startup experience'] },
     },
-    companyResult: { companyName: company, companySize: o.size ?? '11-50 employees', companyFoundYear: o.founded ?? young, companyURL: `https://www.${slug}.invalid`, isAgency: false, fundraisingCurrentStage: 'Seed' },
+    companyResult: { companyName: company, companySize: o.size ?? '11-50 employees', companyFoundYear: o.founded ?? young, companyURL: `https://www.${slug}.standin.dev`, isAgency: false, fundraisingCurrentStage: 'Seed' },
   };
 };
 const LIST = [
@@ -212,6 +212,12 @@ function stubs({ hosts, boards }) {
           { value: `pat@${d}`, first_name: 'Pat', last_name: 'Sales', position: 'Account Executive', verification: { status: 'valid' } },
         ] } });
       return json({ data: {} });
+    }
+    if (url.startsWith('https://dns.google/')) {
+      // "Which mail servers does this domain have": every stand-in company has one.
+      const u = new URL(url);
+      (F.dns ??= []).push({ name: `dns ${u.searchParams.get('type')}`, company: u.searchParams.get('name') ?? '' });
+      return json({ Status: 0, Answer: [{ type: 15, data: '10 mx.mail.test.' }] });
     }
     if (url.startsWith('https://gmail.googleapis.com/') && !init.body) {
       // The stand-in inbox: conversations, a search, single messages. Answers only what Gmail's metadata format gives.
@@ -485,6 +491,8 @@ check('5.1 three people per company, the salesperson is not one of them', contac
 check('5.2 the second job at the same company reuses its people: one lookup per company', f2.calls.filter((c) => c.name === 'hunter/domain-search').length === 2, `${f2.calls.filter((c) => c.name.startsWith('hunter')).map((c) => `${c.name} ${c.company}`).join(', ')}`);
 check('5.3 one email thread per person, even with two jobs at the company', new Set(outreach.map((o) => o.contactId)).size === outreach.length && outreach.length === 6, `${outreach.length} emails for ${new Set(outreach.map((o) => o.contactId)).size} people`);
 check('6.1 emails to verified addresses were sent, one at a time with a gap', f2.mails.length === 4 && f2.mails.every((m, i) => i === 0 || m.at - f2.mails[i - 1].at > 50_000), `${f2.mails.length} sent, gaps ${f2.mails.slice(1).map((m, i) => Math.round((m.at - f2.mails[i].at) / 1000) + 's').join(', ')}`);
+const dns = f2.dns ?? [];
+check('6.1a before an email is written, the mail servers of its domain are looked up: once per company, and only the domain is sent', dns.length === 2 && new Set(dns.map((c) => c.company)).size === 2 && dns.every((c) => c.name === 'dns MX' && !c.company.includes('@')), dns.map((c) => `${c.name} ${c.company}`).join(', '));
 check('6.2 the unverified address was held back for the person to decide', outreach.filter((o) => o.status === 'draft' && /could not be verified/.test(o.error ?? '')).length === 2);
 const mime = f2.mails[0]?.mime ?? '';
 console.log(mime.split('\r\n').slice(0, 6).map((l) => `    | ${l}`).join('\n'));

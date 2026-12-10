@@ -5,6 +5,15 @@ import type { Outreach } from '../shared/types';
 import { readThread, searchMail } from './gmail';
 import { notify } from './notify';
 
+/** How long nothing is sent after the mail service held an email back as suspicious. */
+export const SEND_HOLD = 24 * 3_600_000;
+
+/** Until when sending is paused for this profile, or 0. */
+export const sendHeldUntil = async (profileId: string): Promise<number> => {
+  const until = (((await chrome.storage.local.get('sendHold')).sendHold ?? {}) as Record<string, number>)[profileId] ?? 0;
+  return until > Date.now() ? until : 0;
+};
+
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 /**
@@ -46,6 +55,16 @@ export async function record(first: Outreach, v: Verdict): Promise<void> {
     if (v.optOut && contact) await d.put('contacts', { ...contact, doNotContact: true });
     await logEvent('info', `${who}${job ? ` (${job.company})` : ''} answered your email${v.optOut ? ' and asked not to be contacted. Sobot will not write to them again' : ''}: "${v.subject}"`, first.jobId);
     notify(`${who} answered`, `${job?.company ?? ''}: "${v.subject}". No follow-up will be sent. Open Gmail to reply.`);
+  } else if (v.state === 'bounced' && v.blocked) {
+    if (cur.stop) return void (await d.put('outreach', base));
+    // Gmail held the email back itself. The address is not at fault; sending more now would make it worse.
+    await d.put('outreach', { ...base, stop: `Gmail did not deliver this email on ${day(v.at)}: it found the message suspicious. The address itself may be fine. No follow-up.` });
+    await cancelFollowUps(first, `Not sent: Gmail did not deliver the first email to ${first.to}.`);
+    const until = Date.now() + SEND_HOLD;
+    const holds = ((await chrome.storage.local.get('sendHold')).sendHold ?? {}) as Record<string, number>;
+    await chrome.storage.local.set({ sendHold: { ...holds, [first.profileId]: until } });
+    await logEvent('warn', `Gmail blocked your email to ${first.to} as suspicious. Sobot sends nothing for a day, so your address is not marked as a sender of spam. Sending fewer emails a day and a signature without links both help.`, first.jobId);
+    notify('Gmail blocked one of your emails', 'It found the message suspicious and did not deliver it. Sobot pauses sending for a day. The Emails page says more.');
   } else if (v.state === 'bounced') {
     if (cur.stop) return void (await d.put('outreach', base));
     await d.put('outreach', { ...base, stop: `This email bounced on ${day(v.at)}: the address does not exist. No follow-up, and the address is not used again.` });

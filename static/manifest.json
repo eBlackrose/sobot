@@ -14,6 +14,7 @@
     "https://api.rocketreach.co/*",
     "https://api.contactout.com/*",
     "https://gmail.googleapis.com/*",
+    "https://dns.google/*",
     "https://boards-api.greenhouse.io/*",
     "https://api.lever.co/*",
     "https://api.eu.lever.co/*",

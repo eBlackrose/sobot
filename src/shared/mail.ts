@@ -30,6 +30,10 @@ const BOUNCE_SUBJECT = /delivery status notification|undeliver|delivery (has )?f
 const AUTO_SUBJECT = /^\s*(re:\s*)?(auto(matic)?[- ]?(reply|response)|out of (the )?office|ooo\b|away from|on (vacation|leave|holiday)|i am (away|out)|currently (away|out))/i;
 const AUTO_TEXT = /\b(out of (the )?office|on (annual|parental|maternity|paternity|medical) leave|limited access to (my )?e?mail|will (be back|return) on|automatic reply|auto-?reply)\b/i;
 
+/** The sender's own mail service refused to pass the email on: it found the message suspicious, or too many went out. Nothing is wrong with the address. */
+const BLOCKED = /appears suspicious|message blocked|(has been|was) blocked|blocked (by|as) |sending limit|limit for sending|too many (messages|recipients)|unsolicited mail|likely spam/i;
+export const blockedBySender = (m: Mail) => mailKind(m) === 'bounce' && BLOCKED.test(`${m.subject} ${m.snippet}`);
+
 /** Who or what wrote this email: you, a mail server reporting a failure, an automatic reply, or a person. */
 export function mailKind(m: Mail): MailKind {
   if (m.mine) return 'mine';
@@ -59,8 +63,11 @@ export type Verdict =
   | { state: 'quiet' }
   /** A person answered. No follow-up, ever. */
   | { state: 'replied'; at: number; from: string; subject: string; optOut: boolean }
-  /** The address does not exist. No follow-up, and the address is never used again. */
-  | { state: 'bounced'; at: number }
+  /**
+   * The email came back. No follow-up. Usually the address does not exist and is never used again;
+   * with `blocked` it was the sender's own mail service that held the email back, and the address may be fine.
+   */
+  | { state: 'bounced'; at: number; blocked?: true }
   /** You wrote in this conversation yourself: it is yours now. */
   | { state: 'yours'; at: number }
   /** Somebody else at the company wrote to you. A follow-up needs your approval. */
@@ -93,7 +100,7 @@ export function verdict(s: Seen): Verdict {
   const latest = (list: Mail[]) => list.reduce((a, b) => (b.at > a.at ? b : a));
 
   const bounces = others.filter((m) => mailKind(m) === 'bounce');
-  if (bounces.length) return { state: 'bounced', at: latest(bounces).at };
+  if (bounces.length) return { state: 'bounced', at: latest(bounces).at, ...(bounces.every(blockedBySender) && { blocked: true as const }) };
 
   const people = others.filter((m) => mailKind(m) === 'person');
   if (people.length) {
