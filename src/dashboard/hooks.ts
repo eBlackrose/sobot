@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { db } from '../shared/db';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { db, onDbChange } from '../shared/db';
 import { send, type Msg } from '../shared/messages';
 import { getActiveProfileId, listProfiles } from '../shared/settings';
-import type { AnswerMemory, Contact, Interview, Job, LogEvent, Outreach, WatchCompany } from '../shared/types';
+import type { AnswerMemory, Applied, Contact, Interview, Job, LogEvent, Outreach, WatchCompany } from '../shared/types';
 
 export interface Data {
   jobs: Job[];
@@ -12,33 +12,85 @@ export interface Data {
   watch: WatchCompany[];
   interviews: Interview[];
   log: LogEvent[];
+  /** The applied ledger: every press of Submit. */
+  applied: Applied[];
 }
 
-const EMPTY: Data = { jobs: [], contacts: [], outreach: [], answers: [], watch: [], interviews: [], log: [] };
+const EMPTY: Data = { jobs: [], contacts: [], outreach: [], answers: [], watch: [], interviews: [], log: [], applied: [] };
 
-/** The dashboard reads IndexedDB directly and re-reads on a short timer; it shows one profile's rows at a time. */
+type Key = keyof Data;
+const KEYS = Object.keys(EMPTY) as Key[];
+const LOG_SHOWN = 300;
+
+/** The named stores, for one profile. */
+async function read(profileId: string, keys: Key[]): Promise<Partial<Data>> {
+  const d = await db();
+  const mine = async <T extends { profileId: string }>(rows: Promise<T[]>) => (await rows).filter((r) => r.profileId === profileId);
+  const one: { [K in Key]: () => Promise<Data[K]> } = {
+    // Through the profile index: the store holds every profile's jobs.
+    jobs: () => d.getAllFromIndex('jobs', 'profile', profileId),
+    contacts: () => mine(d.getAll('contacts')),
+    outreach: () => mine(d.getAll('outreach')),
+    answers: () => mine(d.getAll('answers')),
+    watch: () => mine(d.getAll('watch')),
+    interviews: () => mine(d.getAll('interviews')),
+    // Only the lines that are shown, newest first.
+    log: async () => {
+      const last = (await d.transaction('log').store.openKeyCursor(null, 'prev'))?.key;
+      return last === undefined ? [] : (await d.getAll('log', IDBKeyRange.lowerBound(last - LOG_SHOWN + 1))).reverse();
+    },
+    applied: () => mine(d.getAll('applied')),
+  };
+  const out: Partial<Data> = {};
+  await Promise.all(
+    keys.map(async (k) => {
+      (out as Record<Key, unknown>)[k] = await one[k]();
+    }),
+  );
+  return out;
+}
+
+/**
+ * The dashboard reads IndexedDB directly and shows one profile's rows at a time. Every write in the extension is announced (`onDbChange`),
+ * so every 3 seconds only the stores that changed are read again; everything is read again every 30 seconds in case an announcement was lost.
+ */
 export function useData(profileId: string): [Data, () => Promise<void>] {
   const [data, setData] = useState<Data>(EMPTY);
+  const dirty = useRef(new Set<Key>());
   const load = useCallback(async () => {
-    const d = await db();
     if (!profileId) return;
-    const mine = <T extends { profileId: string }>(rows: T[]) => rows.filter((r) => r.profileId === profileId);
-    const [jobs, contacts, outreach, answers, watch, interviews, log] = await Promise.all([
-      d.getAll('jobs'),
-      d.getAll('contacts'),
-      d.getAll('outreach'),
-      d.getAll('answers'),
-      d.getAll('watch'),
-      d.getAll('interviews'),
-      d.getAll('log'),
-    ]);
-    setData({ jobs: mine(jobs), contacts: mine(contacts), outreach: mine(outreach), answers: mine(answers), watch: mine(watch), interviews: mine(interviews), log: log.slice(-300).reverse() });
+    dirty.current.clear();
+    const all = await read(profileId, KEYS);
+    setData((d) => ({ ...d, ...all }));
   }, [profileId]);
   useEffect(() => {
+    let live = true;
+    let busy = false;
+    let ticks = 0;
     void load();
-    const t = setInterval(() => document.visibilityState === 'visible' && void load(), 3000);
-    return () => clearInterval(t);
-  }, [load]);
+    const stop = onDbChange((stores) => {
+      for (const s of stores) if (s in EMPTY) dirty.current.add(s as Key);
+    });
+    const t = setInterval(async () => {
+      if (document.visibilityState !== 'visible' || busy || !profileId) return;
+      busy = true;
+      try {
+        if (++ticks % 10 === 0) return await load();
+        if (!dirty.current.size) return;
+        const keys = [...dirty.current];
+        dirty.current.clear();
+        const part = await read(profileId, keys);
+        if (live) setData((d) => ({ ...d, ...part }));
+      } finally {
+        busy = false;
+      }
+    }, 3000);
+    return () => {
+      live = false;
+      clearInterval(t);
+      stop();
+    };
+  }, [load, profileId]);
   return [data, load];
 }
 

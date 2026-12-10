@@ -42,6 +42,18 @@ export const DEFAULT_SETTINGS: Settings = {
   jobrightApplyPattern: 'auto[\\s-]?apply',
   jobrightCardSelector: '',
   jobrightPerRun: 15,
+  feedOn: true,
+  feedPace: 'gentle',
+  feedDirectory: false,
+  feedScoresPerDay: 40,
+  feedMaxAgeDays: 14,
+  autoApplyBoardsUnder: 0,
+  applyPerCompanyDays: 30,
+  postingsKeepDays: 30,
+  sites: [],
+  readers: [],
+  patrolSites: [],
+  patrolUrls: {},
 };
 
 export const DEFAULT_PROFILE_ID = 'default';

@@ -1,9 +1,13 @@
 import { formUrl } from '../shared/ats';
+import { BOARD_SITES } from '../shared/boards';
 import { stillUnanswered } from '../shared/classify';
-import { appliedToday, db, jobsOf, logEvent, patchJob } from '../shared/db';
+import { appliedFor, appliedToday, changeBoard, db, getBoard, jobsOf, logEvent, patchJob } from '../shared/db';
+import { gateJob, hostWait, listing, postingOfJob, siteOf, waitNote } from '../shared/feed';
+import { firmNote, ledgerOf, sentNote } from '../shared/ledger';
 import { getActiveProfileId, getProfile, getSettings } from '../shared/settings';
-import { applyRank } from '../shared/startup';
-import type { Job } from '../shared/types';
+import { applyRank, twinApplying } from '../shared/startup';
+import type { BoardAts, HostState, Job } from '../shared/types';
+import { hostKey, readNow } from './feed';
 import { notify } from './notify';
 
 /**
@@ -83,31 +87,133 @@ export async function stopQueue(note?: string) {
   const q = await getQueue();
   if (q.jobId) {
     const j = await db().then((d) => d.get('jobs', q.jobId!));
-    if (j?.status === 'applying') await patchJob(j.id, { status: 'queued' });
+    if (j?.status === 'applying') {
+      // Stopped after the press: the application may have gone out, so the job is the person's to check and never goes back in the queue.
+      const sent = ledgerOf(await appliedFor(j.profileId)).sent(j);
+      if (sent) await patchJob(j.id, { status: 'needs_review', error: `${sentNote(sent)}, and applying was stopped before a confirmation appeared. Check the company's site or your email; do not apply again blindly.` });
+      else await patchJob(j.id, { status: 'queued' });
+    }
   }
   await chrome.alarms.clear(NEXT);
   await chrome.alarms.clear(WATCHDOG);
   await setQueue({ running: false, note });
 }
 
-async function pick(profileId: string): Promise<Job | undefined> {
-  const d = await db();
-  const queued = await d.getAllFromIndex('jobs', 'status', 'queued');
-  return queued.filter((j) => j.profileId === profileId && (j.applyUrl || j.url)).sort((a, b) => applyRank(b) - applyRank(a))[0];
+/** The profile's queued jobs that have a link to open. */
+async function queuedOf(profileId: string): Promise<Job[]> {
+  const queued = await (await db()).getAllFromIndex('jobs', 'status', 'queued');
+  return queued.filter((j) => j.profileId === profileId && (j.applyUrl || j.url));
 }
 
-async function next() {
+async function pick(profileId: string): Promise<Job | undefined> {
+  return (await queuedOf(profileId)).sort((a, b) => applyRank(b) - applyRank(a))[0];
+}
+
+/**
+ * Open the next form. One at a time: the watchdog and the timer can both call this, and choosing a job can wait for a board read,
+ * so two calls at once would open two forms (perhaps for the same job).
+ */
+function next(): Promise<void> {
+  return navigator.locks.request('sobot-queue-next', { ifAvailable: true }, async (lock) => {
+    if (lock) await openNext();
+  });
+}
+
+async function openNext() {
   const q = await getQueue();
   if (!q.running || q.jobId) return;
   const pid = q.profileId ?? (await getActiveProfileId());
   const s = await getSettings(pid);
   if ((await appliedToday(pid)) >= s.dailyApplyCap) return stopQueue(`Daily cap of ${s.dailyApplyCap} applications reached`);
-  const job = await pick(pid);
-  if (!job) return stopQueue('Queue finished');
-  await patchJob(job.id, { status: 'applying', error: undefined });
+  const chosen = await choose(pid, s.autopilot, s.applyPerCompanyDays);
+  // The queue may have been stopped while a board was read.
+  const now = await getQueue();
+  if (!now.running || now.jobId) return;
+  if (chosen === 'later') {
+    // Another job's board still has to be read, and only one is read per call: look again in half a minute.
+    await chrome.alarms.create(NEXT, { delayInMinutes: 0.5 });
+    return;
+  }
+  if (!chosen.job) return stopQueue(chosen.note);
+  // Only a job that is still queued: it may have been applied to, skipped or closed while this call was choosing.
+  let took = false;
+  const job = await patchJob(chosen.job.id, (cur) => (cur.status === 'queued' ? ((took = true), { status: 'applying', error: undefined }) : undefined));
+  if (!took || !job) {
+    await chrome.alarms.create(NEXT, { delayInMinutes: 0.5 });
+    return;
+  }
   // Review mode needs the tab in front of you; auto mode works in a background tab.
   const tab = await chrome.tabs.create({ url: formUrl(job.applyUrl || job.url), active: s.applyMode === 'review' });
   await setQueue({ running: true, profileId: pid, tabId: tab.id, jobId: job.id, startedAt: Date.now() });
+}
+
+/**
+ * The queued job whose form opens next, best first (see `gateJob` in shared/feed.ts for what holds a job back). One pass over the queue and at most
+ * one board read. 'later' when nothing can open now but a job is still waiting for its board to be read; otherwise, when nothing can open, why.
+ */
+async function choose(pid: string, autopilot: boolean, perFirmDays: number): Promise<{ job?: Job; note: string } | 'later'> {
+  const queued = (await queuedOf(pid)).sort((a, b) => applyRank(b) - applyRank(a));
+  if (!queued.length) return { note: 'Queue finished' };
+  let all = await jobsOf(pid);
+  const led = ledgerOf(await appliedFor(pid));
+  const hosts = async () => (await chrome.storage.local.get(BOARD_SITES.map(hostKey))) as Record<string, HostState | undefined>;
+  let host = await hosts();
+  let read: string | undefined;
+  let later = false;
+  const paused: { ats: BoardAts; until: number }[] = [];
+  let unlisted = 0;
+  for (let j of queued) {
+    const site = siteOf(j.applyUrl || j.url);
+    const ref = postingOfJob(j);
+    const look = async (readDone: boolean) => {
+      const now = Date.now();
+      const h = site && host[hostKey(site)];
+      const sent = led.sent(j);
+      const firm = led.firm(j, now, perFirmDays);
+      return {
+        gate: gateJob(j, { sent: sent && sentNote(sent), firm: firm && firmNote(firm, perFirmDays), twin: twinApplying(j, all), paused: !!site && hostWait(h || undefined, now) === 'paused', listing: ref ? listing(await getBoard(ref.board), ref.posting, now) : 'unknown', readDone }),
+        until: (h && h.pausedUntil) || now,
+      };
+    };
+    let { gate, until } = await look(read !== undefined && read === ref?.board);
+    if (gate.do === 'read' && ref) {
+      if (read !== undefined) {
+        later = true;
+        continue;
+      }
+      read = ref.board;
+      await readBoard(ref.board);
+      [host, all] = await Promise.all([hosts(), jobsOf(pid)]);
+      // The read may have closed it, or it was applied to meanwhile.
+      const cur = all.find((x) => x.id === j.id);
+      if (cur?.status !== 'queued') continue;
+      j = cur;
+      ({ gate, until } = await look(true));
+    }
+    if (gate.do === 'open') return { job: j, note: '' };
+    if (gate.do === 'skip') {
+      const close = gate.close ? { closedAt: Date.now() } : {};
+      await patchJob(j.id, (cur) => (cur.status === 'queued' ? { status: 'skipped', autoClosed: true, error: undefined, ...close } : undefined), gate.note);
+    }
+    else if (gate.do === 'review') {
+      await patchJob(j.id, (cur) => (cur.status === 'queued' ? { status: 'needs_review', error: gate.note } : undefined), gate.note);
+      await logEvent('warn', `${j.company} / ${j.title}: ${gate.note}`, j.id);
+    } else if (gate.do === 'back') {
+      await patchJob(j.id, (cur) => (cur.status === 'queued' ? { status: 'new', error: undefined, queuedBy: undefined } : undefined), gate.note);
+      await logEvent('info', `${j.company} / ${j.title}: ${gate.note}`, j.id);
+    } else if (gate.do === 'wait' && gate.why === 'paused' && site) paused.push({ ats: site, until });
+    else if (gate.do === 'wait') unlisted++;
+  }
+  if (later) return 'later';
+  return { note: waitNote(paused, unlisted, autopilot, Date.now()) ?? 'Queue finished' };
+}
+
+/** One read of a board through the feed, to see whether it still lists a queued posting. A board read in the last minutes is not asked again. */
+async function readBoard(id: string) {
+  const now = Date.now();
+  // The feed reads only a board that is due. `listing` asks for a read only when the last one is over half an hour old, more than any site's own minimum.
+  await changeBoard(id, (b) => (b && b.dueAt !== undefined && b.dueAt > now ? { ...b, dueAt: now } : undefined));
+  await readNow(id).catch((e) => console.warn('[sobot] queue: board read', id, e));
 }
 
 /** Called when the current job reaches an outcome (or its tab goes away). */

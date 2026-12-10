@@ -62,9 +62,17 @@ export type Msg =
   | { type: 'page.context'; url: string; title?: string; company?: string }
   | { type: 'page.plan'; url: string; fields: FieldIn[] }
   | { type: 'page.resume' }
+  /** Asked before Submit is pressed. The answer is why Sobot must not press (a string), or null when the press is written down and may go ahead. */
+  | { type: 'page.submitting'; url: string; by: 'bot' | 'person' }
   | { type: 'page.report'; url: string; outcome: 'applied' | 'needs_review' | 'failed'; reason?: string; answers?: FilledAnswer[]; learned?: { label: string; value: string; edited: boolean }[] }
   | { type: 'jobright.cards'; cards: JobrightCard[] }
   | { type: 'jobright.detail'; job: JobrightJob }
+  /** Job cards a reader saw on a job site the person has open (see `shared/readers.ts`). */
+  | { type: 'site.cards'; site: string; cards: unknown }
+  /** The page a reader looked at is a sign-in wall or a check for robots: it read nothing there. */
+  | { type: 'site.wall'; site: string; wall: 'sign-in' | 'check' }
+  /** Asked right before a press: the job may have been queued or applied to since the plan was made. */
+  | { type: 'jobright.mayClick'; card: { key: string; company: string; title: string } }
   | { type: 'jobright.clicked'; key: string }
   | { type: 'jobright.done'; clicked: number; note?: string }
   | { type: 'queue.start' }
@@ -77,6 +85,30 @@ export type Msg =
   | { type: 'wait'; ms: number }
   | { type: 'watch.add'; input: string; domain?: string }
   | { type: 'watch.check' }
+  /** What the feed is doing: boards per pace, each site's state, how fresh it is. Reads only, never starts a round. */
+  | { type: 'feed.status' }
+  /** Run one round of board reads now. */
+  | { type: 'feed.tick' }
+  /** Boards for the Companies page: at most 100 rows, without their id lists. */
+  | { type: 'feed.boards'; filter: 'problems' | 'pinned' | 'hot' | 'search'; q?: string }
+  /** `retry`: read it now. `stop` / `start`: leave it alone / read it again. `reset`: forget what was seen and take a new baseline. */
+  | { type: 'feed.board'; id: string; action: 'retry' | 'stop' | 'start' | 'reset' }
+  /** Download the public list of company boards now. */
+  | { type: 'feed.directory' }
+  /** Postings the feed left out lately although their title fits. */
+  | { type: 'feed.skips' }
+  /** The public feeds of job sites: each with its switch and its last read. */
+  | { type: 'sites.status' }
+  /** Read one job site's feed now. */
+  | { type: 'sites.read'; id: string }
+  /** The job sites read in the person's own tabs: each with its switch, whether Chrome allows it, and what it last saw. */
+  | { type: 'readers.status' }
+  /** A switch or Chrome's permission changed: start or stop the readers to fit. */
+  | { type: 'readers.sync' }
+  /** Open one saved search of a site now, whatever the hour, unless the site is stopped or a form is being filled. */
+  | { type: 'patrol.now'; id: string }
+  /** The person's "Try again": end a site's stop. */
+  | { type: 'patrol.resume'; id: string }
   | { type: 'job.addUrl'; url: string }
   | { type: 'job.score'; id: string }
   | { type: 'job.analyze'; id: string }

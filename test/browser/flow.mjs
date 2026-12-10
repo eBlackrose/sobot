@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { BOARD_HOSTS, NO_BOARD_HOSTS, standInBoards } from './standins.mjs';
 
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
@@ -127,10 +128,14 @@ ${slug === 'captchaco' ? '<iframe src="https://www.google.com/recaptcha/api2/bfr
   });
 </script>`;
 
-// ---- stand-ins inside the background worker: the AI, the contact finder, Gmail and Google sign-in ---------------
-function stubs() {
-  if (globalThis.__flow) return false;
-  const F = (globalThis.__flow = { calls: [], mails: [], outside: [], notes: [], auth: [], inbox: [], read: true, reads: 0 });
+// ---- stand-ins inside the background worker: the AI, the contact finder, Gmail, Google sign-in and the company boards
+// `hosts`: the hosts company boards are read from. `boards`: what they answer, by the start of the address (see boardAnswers).
+function stubs({ hosts, boards }) {
+  if (globalThis.__flow) {
+    globalThis.__flow.boards = boards;
+    return false;
+  }
+  const F = (globalThis.__flow = { calls: [], mails: [], outside: [], notes: [], auth: [], inbox: [], read: true, reads: 0, boards });
   const real = globalThis.fetch.bind(globalThis);
   const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
   const ai = (name, user) => {
@@ -232,7 +237,13 @@ function stubs() {
       F.mails.push({ id, at: Date.now(), auth: init.headers.Authorization, mime: atob(raw), threadId: JSON.parse(init.body).threadId ?? `t${F.mails.length + 1}` });
       return json({ id, threadId: F.mails.at(-1).threadId });
     }
-    if (url.startsWith('https://api.lever.co/')) return json({}, 404);
+    // Company job boards and the public list of them: "not found", unless the test gave the address an answer.
+    // "*.name" stands for every host under it: Recruitee and Workday give each company its own.
+    const host = URL.canParse(url) ? new URL(url).host : '';
+    if (url.startsWith('https://') && hosts.some((h) => (h.startsWith('*.') ? host.endsWith(h.slice(1)) : host === h))) {
+      const known = Object.keys(F.boards).find((k) => url.startsWith(k));
+      return known ? json(F.boards[known]) : json({}, 404);
+    }
     F.outside.push(url);
     return real(input, init);
   };
@@ -254,13 +265,18 @@ function stubs() {
 }
 
 // ---- browser ----------------------------------------------------------------------------------------------------
-const ext = path.resolve('dist');
+const ext = path.resolve(process.env.SOBOT_OUT || 'dist');
 const ctx = await chromium.launchPersistentContext(await mkdtemp(path.join(tmpdir(), 'sobot-flow-')), {
   channel: 'chromium',
   headless: true,
   viewport: { width: 1400, height: 900 },
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, NO_BOARD_HOSTS],
 });
+// What the company boards answer: the start of an address -> the JSON it gives. A board that is not here does not exist ("not found").
+// To give one an answer, add it here and call arm().
+const boardAnswers = {};
+// The same answers for a request made before the worker has its stand-ins, or just after Chrome restarted it. No real board is ever asked.
+await standInBoards(ctx, (url) => boardAnswers[Object.keys(boardAnswers).find((k) => url.startsWith(k))]);
 const HTML = 'text/html; charset=utf-8';
 const posts = [];
 const listAsked = [];
@@ -292,7 +308,7 @@ const sw0 = worker() ?? (await ctx.waitForEvent('serviceworker'));
 const extId = new URL(sw0.url()).host;
 let restarts = 0;
 const arm = async () => {
-  if (await worker().evaluate(stubs)) restarts++;
+  if (await worker().evaluate(stubs, { hosts: BOARD_HOSTS, boards: boardAnswers })) restarts++;
 };
 await arm();
 const F = () => worker().evaluate(() => globalThis.__flow);
@@ -306,7 +322,7 @@ await dash.goto(`chrome-extension://${extId}/dashboard.html#profile`);
 await dash.waitForSelector('nav button');
 const call = (m) => dash.evaluate((x) => chrome.runtime.sendMessage(x), m);
 const rows = (store) => dash.evaluate((s) => new Promise((res) => { const o = indexedDB.open('sobot'); o.onsuccess = () => { const g = o.result.transaction(s).objectStore(s).getAll(); g.onsuccess = () => res(g.result); }; }), store);
-const put = (store, row) => dash.evaluate(([s, v]) => new Promise((res) => { const o = indexedDB.open('sobot'); o.onsuccess = () => { o.result.transaction(s, 'readwrite').objectStore(s).put(v).onsuccess = () => res(); }; }), [store, row]);
+const put = (store, row) => dash.evaluate(([s, v]) => new Promise((res) => { const o = indexedDB.open('sobot'); o.onsuccess = () => { const tx = o.result.transaction(s, 'readwrite'); tx.objectStore(s).put(v); tx.oncomplete = () => { new BroadcastChannel('sobot-db').postMessage([s]); res(); }; }; }), [store, row]);
 const profile = () => dash.evaluate(async () => (await chrome.storage.local.get('profile:default'))['profile:default']);
 const shot = async (name, full = false) => out && (await dash.screenshot({ path: path.join(out, `${name}.png`), fullPage: full }));
 const goTab = async (tab) => {
@@ -316,7 +332,8 @@ const goTab = async (tab) => {
 
 // ================================================= 1. Profile ====================================================
 say('STEP 1: upload a resume, let the AI fill the profile');
-await dash.evaluate(() => chrome.storage.local.set({ settings: { aiProvider: 'openai', openaiKey: 'sk-test', hunterKey: 'h-test', googleClientId: '1234567890-abc123.apps.googleusercontent.com', emailBusinessHours: false, emailGapMinMin: 1, emailGapMaxMin: 1, applyDelaySec: 30 } }));
+await dash.evaluate(() => chrome.storage.local.set({ settings: { aiProvider: 'openai', openaiKey: 'sk-test', hunterKey: 'h-test', googleClientId: '1234567890-abc123.apps.googleusercontent.com', emailBusinessHours: false, emailGapMinMin: 1, emailGapMaxMin: 1, applyDelaySec: 30, applyPerCompanyDays: 0 } }));
+// One application per company in a while is switched off for steps 2 to 7, which apply to two jobs at one company; step 9 switches it on.
 {
   const { PDFDocument, StandardFonts } = await import('pdf-lib');
   const doc = await PDFDocument.create();
@@ -355,7 +372,7 @@ await dash.evaluate(() => chrome.storage.local.set({ settings: { aiProvider: 'op
 // ================================================= 2. Finding jobs ==============================================
 say('STEP 2: turn autopilot on; it reads the job list in a background tab');
 const spare = [];
-for (let i = 0; i < 8; i++) spare.push(await ctx.newPage());
+for (let i = 0; i < 12; i++) spare.push(await ctx.newPage());
 await dash.bringToFront();
 await arm();
 const seen = new Map();
@@ -525,7 +542,10 @@ check('7.2 the day\'s count is right, and the top bar says why applying waits', 
   const sent = (await rows('outreach')).filter((o) => o.status === 'sent');
   for (const o of sent) await put('outreach', { ...o, sentAt: Date.now() - 6 * 86_400_000 });
   const dom = (o) => o.to.split('@')[1];
-  const groups = [...new Set(sent.map(dom))].map((d) => sent.filter((o) => dom(o) === d)).sort((x, y) => x.length - y.length);
+  // An unverified address that was sent "anyway" (6.5; which of the two depends on the order of the list) comes first in its group, so it never plays
+  // the quiet person: its follow-up would rightly be held back as unverified, and 7.9 would fail by chance.
+  const checked = new Set((await rows('contacts')).filter((c) => c.emailStatus === 'verified').map((c) => c.id));
+  const groups = [...new Set(sent.map(dom))].map((d) => sent.filter((o) => dom(o) === d).sort((x, y) => Number(checked.has(x.contactId)) - Number(checked.has(y.contactId)))).sort((x, y) => x.length - y.length);
   const [two, three] = groups;
   const [answers, colleague] = two;
   const [bounces, away, quiet] = three;
@@ -604,6 +624,73 @@ check('7.2 the day\'s count is right, and the top bar says why applying waits', 
   }
   const np = posts.find((p) => p.slug === 'noticeco')?.data ?? {};
   check('7.14 with the answer in the profile, applying starts again and the waiting job is applied to', go.ok && byCo('Notice Co')?.status === 'applied' && np.notice === '2 weeks', `${go.ok ? '' : go.error} ${byCo('Notice Co')?.status} notice="${np.notice}"`);
+}
+// ================================================= 9. The applied ledger =========================================
+say('STEP 9: every press of Submit is on record, and no second application follows from a deleted or re-queued job');
+{
+  const del = (store, id) => dash.evaluate(([st, k]) => new Promise((res) => { const o = indexedDB.open('sobot'); o.onsuccess = () => { const tx = o.result.transaction(st, 'readwrite'); tx.objectStore(st).delete(k); tx.oncomplete = () => { new BroadcastChannel('sobot-db').postMessage([st]); res(); }; }; }), [store, id]);
+  const check2 = async () => {
+    await arm();
+    await call({ type: 'autopilot.set', on: false });
+    await call({ type: 'autopilot.set', on: true });
+  };
+  const ledger = await rows('applied');
+  const st9 = (await call({ type: 'queue.status' })).data;
+  check('9.1 each submitted form has one row in the ledger, and the count for the day comes from it', ledger.length === 4 && ledger.every((r) => r.by === 'bot' && r.via === 'sobot' && r.confirmedAt && r.profileId === 'default') && st9.appliedToday === 4, `${ledger.length} rows, applied today ${st9.appliedToday}`);
+
+  // The person deletes an applied job; the next check finds the posting again on the job list.
+  const before9 = posts.length;
+  const y1id = byCo('Young Co', 'Senior Full Stack Engineer').id;
+  await del('jobs', y1id);
+  await check2();
+  let back;
+  for (let i = 0; i < 90 && !back; i++) {
+    await dash.waitForTimeout(1000);
+    back = (await rows('jobs')).find((j) => j.company === 'Young Co' && j.title === 'Senior Full Stack Engineer');
+  }
+  await dash.waitForTimeout(12000);
+  jobs = await rows('jobs');
+  back = byCo('Young Co', 'Senior Full Stack Engineer');
+  check('9.2 an applied job that was deleted and found again is not queued and gets no second form', back?.status === 'new' && !back.appliedAt && posts.length === before9, `${back?.status} posts ${posts.length - before9}`);
+
+  // The person sets an applied job back to queued and starts applying.
+  const y2 = byCo('Young Co', 'AI Engineer');
+  await put('jobs', { ...y2, status: 'queued' });
+  await arm();
+  await call({ type: 'queue.start' });
+  for (let i = 0; i < 60; i++) {
+    await dash.waitForTimeout(1000);
+    jobs = await rows('jobs');
+    if (byCo('Young Co', 'AI Engineer').status !== 'queued') break;
+  }
+  await dash.waitForTimeout(3000);
+  const requeued = byCo('Young Co', 'AI Engineer');
+  check('9.3 a job put back in the queue after Submit was pressed is left for the person, and no form is opened', requeued.status === 'needs_review' && /Submit was already pressed.*does not apply twice/.test(requeued.error ?? '') && posts.length === before9, `${requeued.status}: ${requeued.error}`);
+  await call({ type: 'queue.stop' });
+
+  // A press is written down before it happens: it counts at once, with no confirmation, and Sobot gets no second one.
+  const clear = byCo('Clear Co');
+  const first = await call({ type: 'page.submitting', url: clear.applyUrl, by: 'bot' });
+  const today = (await call({ type: 'queue.status' })).data.appliedToday;
+  const second = await call({ type: 'page.submitting', url: clear.applyUrl, by: 'bot' });
+  const person = await call({ type: 'page.submitting', url: clear.applyUrl, by: 'person' });
+  check('9.4 a press counts toward the day before any confirmation; Sobot is refused a second press, the person never is', first.ok && first.data === null && today === 5 && /already pressed/.test(second.data ?? '') && person.ok && person.data === null && (await rows('applied')).length === 5, `first ${JSON.stringify(first.data)}, today ${today}, second ${JSON.stringify(second.data)}, person ${JSON.stringify(person.data)}`);
+
+  // Another job at a company that just got an application, with the rule switched on.
+  const s9 = (await dash.evaluate(async () => (await chrome.storage.local.get('settings')).settings));
+  await dash.evaluate((v) => chrome.storage.local.set({ settings: v }), { ...s9, applyPerCompanyDays: 30 });
+  const ag9 = byCo('Agent Co');
+  const { appliedAt: _a, appliedVia: _v, answers: _an, jobrightId: _j, dupKey: _d, error: _e, ...rest } = ag9;
+  await put('jobs', { ...rest, id: 'manual:agentco-second', keys: [], title: 'Staff Full Stack Engineer', status: 'new', statusAt: Date.now(), history: [], score: 95, source: 'manual' });
+  await check2();
+  await dash.waitForTimeout(25000);
+  jobs = await rows('jobs');
+  const twin = jobs.find((j) => j.id === 'manual:agentco-second');
+  await goTab('jobs');
+  await dash.click('.views [data-view="new"]');
+  await dash.waitForTimeout(3500);
+  const newList = (await dash.innerText('tbody')).replace(/\s+/g, ' ');
+  check('9.5 autopilot leaves a second job at a company that got an application lately, and the Jobs page says why', twin?.status === 'new' && posts.length === before9 && /Not auto-applied: Agent Co got an application on .* one job per company in 30 days/.test(newList), `${twin?.status}; ${newList.match(/Not auto-applied: Agent Co[^.]*/)?.[0] ?? 'no reason shown'}`);
 }
 clearInterval(watch);
 for (const l of timeline.filter((x) => /Notice Co/.test(x))) console.log(`  ${l}`);

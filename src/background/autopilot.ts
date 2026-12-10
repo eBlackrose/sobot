@@ -1,7 +1,7 @@
-import { appliedToday, jobsOf, logEvent, patchJob } from '../shared/db';
+import { appliedFor, appliedToday, jobsOf, logEvent, patchJob } from '../shared/db';
+import { ledgerOf } from '../shared/ledger';
 import { aiReady, autopilotGaps, getActiveProfileId, getProfile, getSettings, saveSettings } from '../shared/settings';
-import { applyRank, autoApply, jobVerdict } from '../shared/startup';
-import { checkAllCompanies } from './discovery';
+import { applyRank, autoApply, jobVerdict, onePerFirm, withoutTwins } from '../shared/startup';
 import { AUTO_TAB as TAB, importFromJobright } from './jobrightTab';
 import { notify } from './notify';
 import { getQueue, startQueue } from './queue';
@@ -43,18 +43,14 @@ export async function setAutopilot(on: boolean) {
 }
 
 /**
- * One round: look for new jobs in every source. The followed companies' boards
- * are plain requests, so they are read beside the Jobright tab and what they
- * find is queued when they are done. For Jobright, queueing and applying follow
- * when its tab reports that it is done.
+ * One round: read Jobright. Queueing and applying follow when its tab reports
+ * that it is done. The company boards are not read here: the feed
+ * (background/feed.ts) reads them every minute, autopilot on or off, and
+ * queues a job itself once it has its fit score.
  */
 export async function autopilotCheck() {
   const pid = await getActiveProfileId();
   if (!(await getSettings(pid)).autopilot) return;
-  void checkAllCompanies().then(
-    (n) => (n ? queueAndApply(`${n} new job(s) at your companies`) : 0),
-    (e: Error) => logEvent('warn', `Autopilot could not read your companies' job boards: ${e.message}`),
-  );
   try {
     await importFromJobright(true);
   } catch (e) {
@@ -91,9 +87,20 @@ export async function queueAndApply(found?: string): Promise<number> {
   const jobs = await jobsOf(pid);
   const waiting = jobs.filter((j) => j.status === 'queued' || j.status === 'applying').length;
   const room = s.dailyApplyCap - (await appliedToday(pid)) - waiting;
-  const pass = jobs.filter((j) => autoApply(j, jobVerdict(j, s), s)).sort((a, b) => applyRank(b) - applyRank(a));
+  const led = ledgerOf(await appliedFor(pid));
+  const now = Date.now();
+  // Best first, and never a job whose twin (the same opening under another link) was already acted on, nor two rows of one opening,
+  // nor an opening Submit was pressed for before, nor a second job at one company within the days the person set.
+  const pass = onePerFirm(
+    withoutTwins(
+      jobs.filter((j) => autoApply(j, jobVerdict(j, s), s, now, led)).sort((a, b) => applyRank(b) - applyRank(a)),
+      jobs,
+    ),
+    jobs,
+    s.applyPerCompanyDays,
+  );
   const take = pass.slice(0, Math.max(0, room));
-  for (const j of take) await patchJob(j.id, { status: 'queued' }, 'Queued by autopilot');
+  for (const j of take) await patchJob(j.id, { status: 'queued', queuedBy: 'auto' }, 'Queued by autopilot');
   if (take.length) await logEvent('info', `Autopilot queued ${take.length} job(s)`);
   const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   await say(`Last check ${at}: ${found ? `${found}. ` : ''}${take.length ? `${take.length} queued to apply.` : pass.length ? "Today's limit is reached; the rest wait for tomorrow." : 'Nothing new passed your rules.'}`);

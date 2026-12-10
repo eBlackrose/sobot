@@ -1,9 +1,12 @@
-import { formUrl, jobKey, looseKey, parseAtsUrl } from '../shared/ats';
-import { appliedToday, db, deleteProfileData, jobsOf, logEvent, patchJob } from '../shared/db';
+import { formUrl, jobKeys, looseKey, parseAtsUrl } from '../shared/ats';
+import { boardSites } from '../shared/feedText';
+import { appliedFor, appliedToday, db, deleteProfileData, findJob, jobsOf, logEvent, patchJob, reserveSubmit } from '../shared/db';
+import { appliedRow, ledgerOf } from '../shared/ledger';
 import { profileHolds } from '../shared/classify';
 import { resumePatch } from '../shared/profileFill';
-import { infoFromText } from '../shared/startup';
+import { agencyReason, cardFinder, clickedRow, infoFromText, leftToPerson, mayPress, startupVerdict, twinTaken } from '../shared/startup';
 import { misfit } from '../shared/target';
+import type { Sight } from '../shared/sightings';
 import { BUILD } from '../shared/build';
 import { fillKey, type FillStatus, type Msg, type PageContext, type Reply, type ResumeFile } from '../shared/messages';
 import { aiReady, getActiveProfileId, getProfile, getSettings, removeProfile, saveProfile, scopedId, setActiveProfile } from '../shared/settings';
@@ -11,7 +14,9 @@ import type { Job } from '../shared/types';
 import { parseResume } from './ai';
 import { AUTOPILOT, afterImport, autopilotCheck, autopilotNote, ensureAutopilot, setAutopilot } from './autopilot';
 import { findContacts } from './contacts';
-import { addWatch, checkAllCompanies, fetchPosting, scoreAndStore, upsertJob } from './discovery';
+import { refreshDirectory } from './directory';
+import { addWatch, fetchPosting, scoreAndStore, upsertJob } from './discovery';
+import { FEED_ALARM, boardAction, checkFollowed, ensureFeed, feedSkips, feedStatus, feedTick, learnBoard, listBoards } from './feed';
 import { connectGmail } from './gmail';
 import { importFromJobright } from './jobrightTab';
 import { chat } from './llm';
@@ -19,6 +24,10 @@ import { checkInbox } from './inbox';
 import { SEND_ALARM, afterApplied, draftFollowUps, draftFor, sendApproved, sendOutreach } from './outreach';
 import { analyze, ensureAnalysis, ensureResume, profileForJobAnswers, resumeFile } from './jobtools';
 import { notify } from './notify';
+import { noteSightings, nudgeBoard } from './sightings';
+import { readSiteNow, sitesStatus, sitesTick } from './sites';
+import { readersStatus, syncReaders, takeCards, takeWall } from './readers';
+import { patrolAgain, patrolNow, patrolSaw, patrolTabClosed, patrolTick } from './patrol';
 import { learnAnswers, planFields } from './plan';
 import { getQueue, holdForProfile, jobFinished, onAlarm, onTabLoaded, onTabRemoved, queueJobForTab, startQueue, stopQueue } from './queue';
 
@@ -43,44 +52,63 @@ const DAILY = 'daily';
 
 async function ensureAlarms() {
   const s = await getSettings();
-  // Same pace as autopilot. Kept as its own timer so the companies are still read while autopilot is off.
+  // The inbox is looked at on this timer, autopilot on or off. The company boards have their own one-minute timer (the feed).
   const every = Math.max(30, s.jobrightIntervalMin);
   if ((await chrome.alarms.get(WATCH))?.periodInMinutes !== every) await chrome.alarms.create(WATCH, { periodInMinutes: every });
   if (!(await chrome.alarms.get(DAILY))) await chrome.alarms.create(DAILY, { periodInMinutes: 720, delayInMinutes: 5 });
   await ensureAutopilot();
+  await ensureFeed();
 }
+// At every start of the worker, not only on install and browser start: Chrome drops the timers when the extension is updated.
+void ensureAlarms();
 chrome.runtime.onInstalled.addListener((d) => {
   ensureAlarms();
   if (d.reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html#setup') });
 });
 chrome.runtime.onStartup.addListener(ensureAlarms);
+// The readers of job sites follow their switches and what Chrome allows, whoever changes either (the person can take a site away in Chrome's own settings).
+const readersFit = () => void syncReaders().catch((e) => console.error('[sobot] readers', e));
+chrome.runtime.onInstalled.addListener(readersFit);
+chrome.runtime.onStartup.addListener(readersFit);
+chrome.permissions.onAdded.addListener(readersFit);
+chrome.permissions.onRemoved.addListener(readersFit);
 chrome.storage.onChanged.addListener((c, area) => {
-  if (area === 'local' && c.settings) ensureAlarms();
+  if (area !== 'local' || !c.settings) return;
+  ensureAlarms();
+  readersFit();
 });
 
 chrome.alarms.onAlarm.addListener(async (a) => {
-  if (a.name === WATCH) {
-    // With autopilot on, its own round reads the companies, then queues what it found.
-    if (!(await getSettings()).autopilot) await checkAllCompanies();
-    // Who answered, and what companies wrote back.
-    await checkInbox();
+  // The company boards: one round a minute, autopilot on or off. A round that fails says so on the boards it read; the next one starts fresh.
+  if (a.name === FEED_ALARM) {
+    // Company boards and job sites are different hosts: side by side.
+    await Promise.all([feedTick().catch((e) => console.error('[sobot] feed', e)), sitesTick().catch((e) => console.error('[sobot] sites', e)), patrolTick().catch((e) => console.error('[sobot] patrol', e))]);
   }
+  // Who answered, and what companies wrote back.
+  else if (a.name === WATCH) await checkInbox();
   else if (a.name === DAILY) await draftFollowUps();
   else if (a.name === SEND_ALARM) await sendApproved();
   else if (a.name === AUTOPILOT) await autopilotCheck();
   else await onAlarm(a.name);
 });
-chrome.tabs.onRemoved.addListener((id) => void onTabRemoved(id));
+chrome.tabs.onRemoved.addListener((id) => {
+  void onTabRemoved(id);
+  void patrolTabClosed(id).catch((e) => console.error('[sobot] patrol', e));
+});
 chrome.tabs.onUpdated.addListener((id, info) => {
   if (info.status === 'complete') void onTabLoaded(id);
 });
 
-/** Find the job a page belongs to: the queue's job for this tab, else by URL. */
+/**
+ * Find the job a page belongs to: the queue's job for this tab, else by URL.
+ * Under every key the address gives, not only the first: a posting reached under another address must find its row, or "already applied" is missed.
+ */
 async function jobForPage(url: string, tabId?: number): Promise<{ job?: Job; queued: boolean }> {
   const d = await db();
   const qid = await queueJobForTab(tabId);
   if (qid) return { job: await d.get('jobs', qid), queued: true };
-  return { job: await d.get('jobs', scopedId(await getActiveProfileId(), jobKey(url))), queued: false };
+  const pid = await getActiveProfileId();
+  return { job: await findJob(jobKeys(url).map((k) => scopedId(pid, k))), queued: false };
 }
 
 /** Make sure a job row exists for a page the user (or Jobright) opened directly. */
@@ -91,6 +119,9 @@ async function ensureJob(url: string, tabId: number | undefined, hint: { title?:
   const posting = await fetchPosting(url);
   const title = posting?.title || hint.title;
   const company = posting?.company || hint.company || ref?.token;
+  // The link names a company's board: the feed reads it from now on. Only for a page that is open in a tab or a posting that could be read,
+  // so a mistyped link never becomes a board that sites are asked for.
+  if (posting || tabId !== undefined) await learnBoard(url, { name: posting?.company }).catch(() => undefined);
   if (!title || !company) return undefined;
   const { job } = await upsertJob({ profileId: await getActiveProfileId(), source: 'manual', ats: ref?.ats ?? 'other', title, company, url, applyUrl: url, location: posting?.location, description: posting?.description, salary: posting?.salary });
   return job;
@@ -131,7 +162,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         mode: s.applyMode,
         minConfidence: s.autoSubmitMinConfidence,
         ready: !!(aiReady(s) && profile.firstName && profile.email),
-        alreadyApplied: !!job?.appliedAt,
+        // Also when only the press is on record: the job row may be new (deleted and found again) or back in the queue.
+        alreadyApplied: !!job?.appliedAt || !!(job && ledgerOf(await appliedFor(job.profileId)).sent(job)),
       };
       return ctx;
     }
@@ -147,6 +179,16 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       const { job } = await jobForPage(sender.tab?.url ?? '', tabId);
       const f: ResumeFile | null = await resumeFile(await getProfile(job?.profileId), job);
       return f;
+    }
+    case 'page.submitting': {
+      // The one place a press of Submit is allowed and written down, before it happens. No job row means nothing to write it on: Sobot does not press.
+      const left = msg.by === 'bot' ? leftToPerson(msg.url) : undefined;
+      if (left) return left;
+      const job = await ensureJob(msg.url, tabId, {});
+      if (!job) return msg.by === 'bot' ? 'Sobot does not know which job this form belongs to, so it did not press Submit. Press the button on the page yourself.' : null;
+      const via = (await queueJobForTab(tabId)) ? ('sobot' as const) : ('manual' as const);
+      const cap = (await getSettings(job.profileId)).dailyApplyCap;
+      return (await reserveSubmit(appliedRow(job, { at: Date.now(), via, by: msg.by }), cap)) ?? null;
     }
     case 'page.report': {
       const job = await ensureJob(msg.url, tabId, {});
@@ -181,13 +223,22 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       const s = await getSettings(pid);
       let budget = Math.min(s.jobrightPerRun, s.dailyApplyCap - (await appliedToday(pid)));
       const all = await jobsOf(pid);
-      const byId = new Map(all.filter((j) => j.jobrightId).map((j) => [j.jobrightId!, j]));
+      const led = ledgerOf(await appliedFor(pid));
+      // By Jobright id, else by the opening (a row the feed found first, under another spelling of the company), else the old loose match.
+      const find = cardFinder(all, pid);
       const need: string[] = [];
       const click: string[] = [];
       const left = { role: 0, place: 0, abroad: 0 };
+      const sights: Sight[] = [];
       for (const c of msg.cards) {
         if (!c.title || !c.company) continue;
-        const known = byId.get(c.key) ?? all.find((j) => looseKey(j.company, j.title) === looseKey(c.company, c.title));
+        const known = find(c);
+        if (known && !known.jobrightId) {
+          // A row from another source is this card from now on: a press is recorded on it, and its job page is read once for Jobright's company facts and score.
+          await patchJob(known.id, { jobrightId: c.key });
+          known.jobrightId = c.key;
+          if (!need.includes(c.key)) need.push(c.key);
+        }
         if (c.alreadyApplied) {
           // Jobright's own applied list: record it as history.
           if (!known) need.push(c.key);
@@ -196,13 +247,16 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         }
         const not = misfit({ title: c.title, location: c.location, score: c.score }, s);
         const passes = !not;
+        // The card says this company has a job out: a board Sobot knows under that name is read ahead of its turn.
+        sights.push({ key: c.key, company: c.company, title: c.title, location: c.location, url: c.url, fits: passes });
         if (not && !known) left[not.tag === 'Other role' ? 'role' : not.tag === 'Other country' ? 'abroad' : 'place']++;
         if (!known && passes) need.push(c.key);
-        if (c.canAutoApply && passes && budget > 0 && !known?.appliedAt && known?.status !== 'skipped' && known?.status !== 'rejected') {
+        if (c.canAutoApply && passes && budget > 0 && mayPress(known, known && twinTaken(known, all), led.sent(known ?? { profileId: pid, company: c.company, title: c.title }))) {
           click.push(c.key);
           budget--;
         }
       }
+      await noteSightings('jobright', sights, pid).catch((e) => console.error('[sobot] sightings', e));
       return { need, click, left };
     }
     case 'jobright.detail': {
@@ -225,8 +279,10 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         applyUrl: j.applyUrl,
         description: j.description,
         postedAt: j.postedAt,
+        // The date a job site shows is not the employer's own.
+        ...(j.postedAt ? { postedKind: 'feed' as const } : {}),
         status,
-      }, hasId ? undefined : `jobright:${looseKey(j.company, j.title)}`);
+      }, hasId ? undefined : [`jobright:${looseKey(j.company, j.title)}`]);
       await patchJob(job.id, {
         jobrightId: hasId ? j.id : job.jobrightId,
         score: job.score ?? j.score,
@@ -237,11 +293,30 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         // Show it in the history on the day it happened, not today.
         ...(created && j.applied && j.appliedOn ? { statusAt: j.appliedOn, history: [{ at: j.appliedOn, status, note: 'From your Jobright Applied list' }] } : {}),
       });
+      // The apply link names the company's own board: the feed reads it from now on, so the next job there is seen minutes after it is posted.
+      // Not for a staffing agency, and not for a company that is over this person's limits.
+      const mine = await getSettings(pid);
+      if (j.applyUrl && !agencyReason(j) && startupVerdict(j.companyInfo ?? {}, mine).kind !== 'no') {
+        const board = await learnBoard(j.applyUrl, { name: j.company, domain: j.companyDomain, info: j.companyInfo }).catch(() => undefined);
+        // A job Jobright just showed for the first time, on a board Sobot reads: that board has something new.
+        if (board && created && !j.applied && mine.feedOn) await nudgeBoard(board.id).catch(() => undefined);
+      }
       return job.id;
     }
+    case 'jobright.mayClick': {
+      // Minutes can pass between the plan and the press; in that time the feed may have queued or applied to the same job.
+      const pid = await getActiveProfileId();
+      const all = await jobsOf(pid);
+      const known = cardFinder(all, pid)(msg.card);
+      const who = known ?? { id: scopedId(pid, `jobright:${msg.card.key}`), profileId: pid, company: msg.card.company, title: msg.card.title, url: `https://jobright.ai/jobs/info/${msg.card.key}` };
+      if (!mayPress(known, known && twinTaken(known, all), ledgerOf(await appliedFor(pid)).sent(who))) return false;
+      // The press is written down before it happens, and counts toward the day whatever Jobright does with it.
+      return !(await reserveSubmit(appliedRow(who, { at: Date.now(), via: 'jobright', by: 'bot' }), (await getSettings(pid)).dailyApplyCap));
+    }
     case 'jobright.clicked': {
-      const job = (await jobsOf(await getActiveProfileId())).find((j) => j.jobrightId === msg.key);
-      if (job && !job.appliedAt) {
+      // The row the card was matched to (the cards case wrote the Jobright id on it), and never a second row of one opening.
+      const job = clickedRow(msg.key, await jobsOf(await getActiveProfileId()));
+      if (job) {
         await patchJob(job.id, { status: 'applied', appliedAt: Date.now(), appliedVia: 'jobright' }, 'Jobright auto-apply clicked. Check Jobright for the final outcome.');
         await logEvent('info', `Jobright auto-apply clicked: ${job.company} / ${job.title}`, job.id);
         void afterApplied(job.id);
@@ -282,10 +357,48 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
     case 'watch.add':
       return addWatch(msg.input, msg.domain);
     case 'watch.check':
-      return checkAllCompanies();
+      return checkFollowed();
+    case 'feed.status':
+      return feedStatus();
+    case 'feed.tick':
+      // Null, never nothing, when no round ran: the page tells that apart from "no answer".
+      return (await feedTick(true)) ?? null;
+    case 'feed.boards':
+      return listBoards(msg.filter, msg.q);
+    case 'feed.board':
+      return boardAction(msg.id, msg.action);
+    case 'feed.directory':
+      return refreshDirectory(true);
+    case 'feed.skips':
+      return feedSkips();
+    case 'sites.status':
+      return sitesStatus();
+    case 'sites.read':
+      return readSiteNow(msg.id);
+    case 'site.cards': {
+      // Only from the tab of that site itself: the address Chrome reports for the sender decides, not what the message says.
+      const got = await takeCards(msg.site, msg.cards, sender.tab?.url);
+      // A tab Sobot opened itself for a saved search: what its page showed ends that visit.
+      if (got.heard) await patrolSaw(tabId, msg.site, { cards: got.seen });
+      return got;
+    }
+    case 'site.wall':
+      if (await takeWall(msg.site, msg.wall, sender.tab?.url)) await patrolSaw(tabId, msg.site, { wall: msg.wall });
+      return null;
+    case 'patrol.now':
+      await patrolNow(msg.id);
+      return readersStatus();
+    case 'patrol.resume':
+      await patrolAgain(msg.id);
+      return readersStatus();
+    case 'readers.status':
+      return readersStatus();
+    case 'readers.sync':
+      await syncReaders();
+      return readersStatus();
     case 'job.addUrl': {
       const job = await ensureJob(msg.url, undefined, {});
-      if (!job) throw new Error('Could not read that posting. Supported: Greenhouse, Lever, Ashby and Workable job URLs.');
+      if (!job) throw new Error(`Could not read that posting. Sobot reads job links from ${boardSites('and')}.`);
       return scoreAndStore(job);
     }
     case 'job.score': {

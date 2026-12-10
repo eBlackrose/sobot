@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { NO_BOARD_HOSTS, POSTING_URL, leverBoard, standInBoards } from './standins.mjs';
 
 const FAKE = `<!doctype html><title>fake chat</title>
 <main></main>
@@ -29,12 +30,14 @@ const FAKE = `<!doctype html><title>fake chat</title>
   });
 </script>`;
 
-const ext = path.resolve('dist');
+const ext = path.resolve(process.env.SOBOT_OUT || 'dist');
 const ctx = await chromium.launchPersistentContext(await mkdtemp(path.join(tmpdir(), 'sobot-gpt-')), {
   channel: 'chromium',
   headless: true,
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, NO_BOARD_HOSTS],
 });
+// The company boards are stand-ins: one made-up board with one posting, and no other board exists.
+await standInBoards(ctx, leverBoard);
 const urls = [];
 await ctx.route('https://chatgpt.com/**', (r) => {
   urls.push(r.request().url());
@@ -79,10 +82,7 @@ await page.evaluate(async () => {
   const cur = (await chrome.storage.local.get(k))[k] ?? {};
   await chrome.storage.local.set({ [k]: { ...cur, id: 'default', label: 'Test', prefs: {}, firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', resumeText: 'Ada Lovelace. Software engineer, 8 years, TypeScript.', skills: 'Languages: TypeScript', seniority: 'Senior', salaryFloor: '140000', salaryTarget: '170000', salaryCurrency: 'USD', work: [{ id: 'r1', company: 'Acme', title: 'Engineer', location: 'Remote', start: '2018', end: '', tech: 'TypeScript', bullets: 'Built the billing API in TypeScript', extra: '' }] }, profileIds: ['default'], activeProfile: 'default' });
 });
-const added = await page.evaluate(async () => {
-  const list = await (await fetch('https://api.lever.co/v0/postings/palantir?mode=json&limit=1')).json();
-  return chrome.runtime.sendMessage({ type: 'job.addUrl', url: list[0].hostedUrl });
-});
+const added = await page.evaluate((url) => chrome.runtime.sendMessage({ type: 'job.addUrl', url }), POSTING_URL);
 check('structured request (job fit score) through the chat tab', added.ok && added.data.score === 77, added.ok ? `score ${added.data.score}: ${added.data.scoreReason}` : added.error);
 
 // Analyse the job, write its resume, build the PDF.

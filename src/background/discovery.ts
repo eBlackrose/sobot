@@ -1,135 +1,77 @@
-import { applyUrlFor, jobKey, looseKey, parseAtsUrl } from '../shared/ats';
-import { db, logEvent } from '../shared/db';
-import { misfit } from '../shared/target';
+import { dupKey, jobKeys, joinable, mergeJob, parseAtsUrl } from '../shared/ats';
+import { boardFromUrl, boardId, boardNameOk, detailUrl, listBody, listUrl, parseDetail, parseList } from '../shared/boards';
+import { db, getBoard, logEvent } from '../shared/db';
+import { SITE, boardSites } from '../shared/feedText';
+import { siteFeedName } from '../shared/sites';
+import { BOARD_ALT } from '../shared/kinds';
 import { aiReady, getActiveProfileId, getProfile, getSettings, hasResume, scopedId } from '../shared/settings';
-import type { Job, WatchCompany } from '../shared/types';
+import type { BoardAts, Job, JobSource, WatchCompany } from '../shared/types';
 import { scoreJob } from './ai';
+import { ask, dropPin, pinBoard, tryBoard } from './feed';
 
-type Listed = Pick<Job, 'title' | 'url' | 'location' | 'remote' | 'description' | 'postedAt' | 'salary'> & { jobId: string };
-
-const strip = (html: string | undefined) => {
-  if (!html) return '';
-  const unescaped = html.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-  return unescaped
-    .replace(/<(br|\/p|\/li|\/h\d|\/div)[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-};
-
-async function getJson(url: string, init?: RequestInit) {
-  const res = await fetch(url, init);
-  if (!res.ok) throw new Error(`${res.status} from ${new URL(url).hostname}`);
-  return res.json();
-}
-
-/** Public, unauthenticated job board APIs. */
-async function listJobs(c: WatchCompany): Promise<{ name?: string; jobs: Listed[] }> {
-  const t = encodeURIComponent(c.token);
-  switch (c.ats) {
-    case 'greenhouse': {
-      const j = await getJson(`https://boards-api.greenhouse.io/v1/boards/${t}/jobs?content=true`);
-      return {
-        name: j.jobs?.[0]?.company_name,
-        jobs: (j.jobs ?? []).map((x: any) => ({
-          jobId: String(x.id),
-          title: x.title,
-          url: x.absolute_url,
-          location: x.location?.name,
-          remote: /remote/i.test(x.location?.name ?? ''),
-          description: strip(x.content),
-          postedAt: Date.parse(x.first_published ?? x.updated_at) || undefined,
-        })),
-      };
-    }
-    case 'lever': {
-      const j = await getJson(`https://api.lever.co/v0/postings/${t}?mode=json`);
-      return {
-        jobs: (j ?? []).map((x: any) => ({
-          jobId: x.id,
-          title: x.text,
-          url: x.hostedUrl,
-          location: x.categories?.location,
-          remote: x.workplaceType ? x.workplaceType === 'remote' : /remote/i.test(x.categories?.location ?? ''),
-          description: [x.descriptionPlain, ...(x.lists ?? []).map((l: any) => `${l.text}\n${strip(l.content)}`), x.additionalPlain].filter(Boolean).join('\n\n'),
-          postedAt: x.createdAt,
-        })),
-      };
-    }
-    case 'ashby': {
-      const j = await getJson(`https://api.ashbyhq.com/posting-api/job-board/${t}?includeCompensation=true`);
-      return {
-        jobs: (j.jobs ?? []).map((x: any) => ({
-          jobId: x.id,
-          title: x.title,
-          url: x.jobUrl,
-          location: x.location,
-          // Ashby marks hybrid jobs as remote too; the workplace type tells them apart.
-          remote: x.workplaceType ? x.workplaceType === 'Remote' : !!x.isRemote,
-          description: x.descriptionPlain ?? strip(x.descriptionHtml),
-          salary: x.compensation?.compensationTierSummary,
-          postedAt: Date.parse(x.publishedAt) || undefined,
-        })),
-      };
-    }
-    case 'workable': {
-      const j = await getJson(`https://apply.workable.com/api/v1/widget/accounts/${t}?details=true`);
-      return {
-        name: j.name,
-        jobs: (j.jobs ?? []).map((x: any) => ({
-          jobId: x.shortcode,
-          title: x.title,
-          url: x.url,
-          location: [x.city, x.state, x.country].filter(Boolean).join(', '),
-          remote: !!x.telecommuting,
-          description: strip(x.description),
-          postedAt: Date.parse(x.published_on) || undefined,
-        })),
-      };
-    }
-  }
-}
-
-/** Description for a single posting, used when the user lands on an application page directly. */
+/**
+ * Description for a single posting, used when the person lands on an application page directly.
+ * Asked through the feed's own door (`ask`), so a site's pace and its pauses hold here too. Nothing when the site is paused or the read fails.
+ */
 export async function fetchPosting(url: string): Promise<Partial<Job> | undefined> {
-  const r = parseAtsUrl(url);
-  if (!r?.token || !r.jobId) return undefined;
-  const t = encodeURIComponent(r.token);
+  const board = boardFromUrl(url);
+  const id = parseAtsUrl(url)?.jobId;
+  if (!board || !id) return undefined;
   try {
-    if (r.ats === 'greenhouse') {
-      const x = await getJson(`https://boards-api.greenhouse.io/v1/boards/${t}/jobs/${r.jobId}`);
-      return { title: x.title, company: x.company_name, location: x.location?.name, description: strip(x.content) };
+    // Greenhouse and SmartRecruiters have an address for one posting; the other sites give the text with the board's list.
+    const one = detailUrl(board, id);
+    const res = await ask(board.ats, one ?? listUrl(board), undefined, !!one, one ? undefined : listBody(board));
+    if (res.outcome !== 'ok') return undefined;
+    if (one) {
+      const p = parseDetail(board.ats, res.body, board.token);
+      const said = res.body as { company_name?: unknown; company?: { name?: unknown }; hiringOrganization?: { name?: unknown } };
+      const company = said.company_name ?? said.company?.name ?? said.hiringOrganization?.name;
+      return { title: p.title, company: typeof company === 'string' && company.trim() ? company.trim() : undefined, location: p.location, description: p.description, salary: p.salary };
     }
-    if (r.ats === 'lever') {
-      const x = await getJson(`https://api.lever.co/v0/postings/${t}/${r.jobId}`);
-      return { title: x.text, location: x.categories?.location, description: [x.descriptionPlain, x.additionalPlain].filter(Boolean).join('\n\n') };
-    }
-    if (r.ats === 'ashby' || r.ats === 'workable') {
-      const { jobs } = await listJobs({ id: '', profileId: '', ats: r.ats, token: r.token, name: '', addedAt: 0 });
-      const x = jobs.find((j) => j.jobId === r.jobId);
-      return x && { title: x.title, location: x.location, description: x.description, salary: x.salary };
-    }
+    const list = parseList(board.ats, res.body, board.token, board.eu);
+    const p = list.postings.find((x) => x.id === id);
+    return p && { title: p.title, company: list.name, location: p.location, description: p.description, salary: p.salary };
   } catch {
     /* description is a nice-to-have */
   }
   return undefined;
 }
 
-/** Insert a job unless it (or a same-company same-title twin) already exists. */
-export async function upsertJob(j: Omit<Job, 'id' | 'discoveredAt' | 'status' | 'statusAt'> & Partial<Pick<Job, 'status'>>, key = jobKey(j.applyUrl || j.url)): Promise<{ job: Job; created: boolean }> {
-  const d = await db();
-  const id = scopedId(j.profileId, key);
-  const existing = (await d.get('jobs', id)) ?? (await d.getAllFromIndex('jobs', 'company', j.company)).find((x) => x.profileId === j.profileId && looseKey(x.company, x.title) === looseKey(j.company, j.title));
+const FOUND: Record<JobSource, string> = { jobright: 'Jobright', watchlist: 'a company you follow', board: "the company's job board", manual: 'a link you opened or added', site: 'a job site' };
+
+/**
+ * Save a posting as a job, or join it to the row it already has. `keys`: every key the posting is known under, the one a new row gets first.
+ * The row is looked for under each key, and then among the rows of the same company and title that can be the same posting (`joinable`).
+ * Looking and writing happen in one step, so two sources that bring the same posting at the same moment cannot both create a row.
+ * A row that exists keeps its status, history and score: only gaps are filled and the keys are added (`mergeJob`).
+ */
+export async function upsertJob(j: Omit<Job, 'id' | 'discoveredAt' | 'status' | 'statusAt'> & Partial<Pick<Job, 'status'>>, keys: string[] = jobKeys(j.applyUrl || j.url)): Promise<{ job: Job; created: boolean }> {
+  const scoped = [...new Set((keys.length ? keys : jobKeys(j.applyUrl || j.url)).map((k) => scopedId(j.profileId, k)))];
+  const opening = dupKey(j.profileId, j.company, j.title);
+  // A row without a company or a title has no opening to compare.
+  const named = !opening.endsWith('|') && !opening.includes('||');
+  const tx = (await db()).transaction('jobs', 'readwrite');
+  let existing: Job | undefined;
+  for (const k of scoped) {
+    existing = (await tx.store.get(k)) ?? (await tx.store.index('keys').get(k));
+    if (existing) break;
+  }
+  if (!existing && named) {
+    existing = (await tx.store.index('dup').getAll(opening)).filter((row) => row.profileId === j.profileId && joinable(row, j, scoped)).sort((a, b) => a.discoveredAt - b.discoveredAt)[0];
+  }
   if (existing) {
-    // Fill gaps only; never downgrade status.
-    const merged: Job = { ...existing, description: existing.description || j.description, companyDomain: existing.companyDomain || j.companyDomain, applyUrl: existing.applyUrl || j.applyUrl, location: existing.location || j.location };
-    await d.put('jobs', merged);
+    const merged = mergeJob(existing, j, scoped);
+    merged.keys ??= [];
+    await tx.store.put(merged);
+    await tx.done;
     return { job: merged, created: false };
   }
   const now = Date.now();
-  const job: Job = { ...j, id, discoveredAt: now, status: j.status ?? 'new', statusAt: now, history: [{ at: now, status: j.status ?? 'new', note: `Found via ${j.source}` }] };
-  await d.put('jobs', job);
+  const [id, ...others] = scoped;
+  const status = j.status ?? 'new';
+  const job: Job = { ...j, id, keys: others, dupKey: opening, discoveredAt: now, status, statusAt: now, history: [{ at: now, status, note: `Found via ${j.source === 'site' && j.via ? siteFeedName(j.via) : (FOUND[j.source] ?? j.source)}` }] };
+  await tx.store.put(job);
+  await tx.done;
   return { job, created: true };
 }
 
@@ -149,70 +91,62 @@ export async function scoreAndStore(job: Job) {
   }
 }
 
-export async function checkCompany(c: WatchCompany): Promise<number> {
-  const d = await db();
-  const s = await getSettings(c.profileId);
-  let added = 0;
-  try {
-    const { name, jobs } = await listJobs(c);
-    if (name && (!c.name || c.name === c.token)) c.name = name;
-    for (const l of jobs) {
-      if (misfit(l, s)) continue;
-      const { job, created } = await upsertJob({
-        profileId: c.profileId,
-        source: 'watchlist',
-        ats: c.ats,
-        title: l.title,
-        company: c.name || c.token,
-        companyDomain: c.domain,
-        location: l.location,
-        remote: l.remote,
-        url: l.url,
-        applyUrl: applyUrlFor(c.ats, c.token, l.jobId),
-        description: l.description,
-        salary: l.salary,
-        postedAt: l.postedAt,
-      });
-      if (created) {
-        added++;
-        await scoreAndStore(job);
-      }
-    }
-    c.lastError = undefined;
-  } catch (e) {
-    c.lastError = (e as Error).message;
-  }
-  c.lastCheckedAt = Date.now();
-  await d.put('watch', c);
-  return added;
-}
-
-export async function checkAllCompanies() {
-  const companies = await (await db()).getAll('watch');
-  let added = 0;
-  for (const c of companies) added += await checkCompany(c);
-  if (added) await logEvent('info', `Watchlist check found ${added} new matching job(s)`);
-  return added;
-}
-
-/** Add a company from a job-board URL (or "ats:slug"). */
+/**
+ * Follow a company from a job-board URL (or "ats:slug"). Its board is read at once. A board that does not exist or cannot be read is not kept:
+ * the error says why. While the site is paused the company is kept and its row says when it will be read.
+ * The jobs it brings get their fit score from the feed (`scoreNext`), newest first.
+ */
 export async function addWatch(input: string, domain?: string): Promise<WatchCompany> {
-  const m = input.trim().match(/^(greenhouse|lever|ashby|workable):(.+)$/i);
-  const ref = m ? { ats: m[1].toLowerCase(), token: m[2].trim() } : parseAtsUrl(input.trim());
-  if (!ref?.token || !['greenhouse', 'lever', 'ashby', 'workable'].includes(ref.ats)) {
-    throw new Error('Paste a Greenhouse, Lever, Ashby or Workable job-board URL, or "ats:slug".');
-  }
+  const text = input.trim();
+  const typed = text.match(new RegExp(`^(${BOARD_ALT}):(.+)$`, 'i'));
+  let ref: { ats: BoardAts; token: string; eu?: boolean } | undefined;
+  if (typed) {
+    const ats = typed[1].toLowerCase() as BoardAts;
+    const token = typed[2].trim();
+    // Before any request: a name that cannot be a board is never asked for, because sites throttle whoever asks for boards that do not exist.
+    if (!boardNameOk(ats, token)) throw new Error("That does not look like a board name. Paste the address of the company's job board instead.");
+    ref = { ats, token };
+  } else ref = boardFromUrl(text);
+  if (!ref) throw new Error(`Paste the address of a company's job board on ${boardSites()}, or write it as "greenhouse:acme".`);
+
   const d = await db();
   const profileId = await getActiveProfileId();
-  const id = scopedId(profileId, `${ref.ats}:${ref.token.toLowerCase()}`);
+  const board = boardId(ref.ats, ref.token);
+  const id = scopedId(profileId, board);
   const existing = await d.get('watch', id);
   if (existing) return existing;
-  const c: WatchCompany = { id, profileId, ats: ref.ats as WatchCompany['ats'], token: ref.token, name: ref.token, domain, addedAt: Date.now() };
-  await d.put('watch', c);
-  await checkCompany(c);
-  if (c.lastError) {
-    await d.delete('watch', id);
-    throw new Error(`Could not read that board: ${c.lastError}`);
+  const known = await getBoard(board);
+  // Workable is never asked twice for a board it does not know.
+  if (known?.ats === 'workable' && known.why === 'gone') {
+    throw new Error("Could not read that board: Workable said earlier that it does not exist. Open the company's job page and paste the address from there.");
   }
-  return c;
+  const w: WatchCompany = { id, profileId, ats: ref.ats, token: ref.token, ...(ref.eu ? { eu: true } : {}), name: known && known.name !== known.token ? known.name : ref.token, domain, addedAt: Date.now() };
+  await d.put('watch', w);
+
+  const undo = async () => {
+    await d.delete('watch', id);
+    await dropPin(board, true);
+  };
+  let got: Awaited<ReturnType<typeof tryBoard>>;
+  try {
+    await pinBoard(w);
+    got = await tryBoard(board);
+  } catch (e) {
+    await undo();
+    throw e;
+  }
+  if (got.read === 'gone' || got.read === 'failed') {
+    await undo();
+    throw new Error(`Could not read that board: ${got.error ?? `${SITE[ref.ats]} did not answer.`}`);
+  }
+
+  // The read may have put the company's name on the row.
+  const row = (await d.get('watch', id)) ?? w;
+  if (got.read === 'read') return row;
+  let lastError = got.board?.error;
+  if (got.read === 'waiting') lastError = got.error ? `${got.error} This board is read after that.` : 'Not read yet. Sobot reads it within the next few minutes.';
+  else if (got.board?.why === 'gone') lastError = `${SITE[ref.ats]} said earlier that this board does not exist. If it is back, press "Try again" next to it under "Boards with a problem".`;
+  const next: WatchCompany = { ...row, lastError };
+  await d.put('watch', next);
+  return next;
 }

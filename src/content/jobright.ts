@@ -291,6 +291,8 @@ async function run(quiet = false) {
           if (plan.click.includes(f.card.key) && f.button?.isConnected && clicked < s.jobrightPerRun) {
             f.button.scrollIntoView({ block: 'center', behavior: 'smooth' });
             await sleep(900 + Math.random() * 900);
+            // Ask again just before pressing: Sobot may have applied to this job itself since the plan was made.
+            if (!(await send<boolean>({ type: 'jobright.mayClick', card: f.card }).catch(() => false))) continue;
             f.button.click();
             clicked++;
             await send({ type: 'jobright.clicked', key: f.card.key });

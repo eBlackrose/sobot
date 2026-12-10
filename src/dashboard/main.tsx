@@ -6,11 +6,13 @@ import { HistoryTab, InterviewsTab } from './History';
 import { Jobs, label } from './Jobs';
 import { ContactsTab, OutreachTab } from './People';
 import { ProfileTab, ProfilesTab } from './Profile';
+import { PostingsTab } from './Postings';
 import { AnswersTab, LogTab, SettingsTab, WatchTab } from './Setup';
+import { SourcesTab } from './Sources';
 import { ensureFreshBackground, reloadExtension } from './freshBuild';
 import { useAction, useData, useProfiles, useQueue, when, type Data, type QueueInfo } from './hooks';
 
-const TABS = ['overview', 'jobs', 'interviews', 'history', 'outreach', 'contacts', 'watchlist', 'answers', 'profile', 'profiles', 'settings', 'log'] as const;
+const TABS = ['overview', 'jobs', 'interviews', 'history', 'outreach', 'contacts', 'watchlist', 'sources', 'postings', 'answers', 'profile', 'profiles', 'settings', 'log'] as const;
 type Tab = (typeof TABS)[number];
 
 /** Menu entries in plain words, grouped the way people think about the work. */
@@ -38,6 +40,8 @@ const MENU: { group: string; items: { id: Tab; label: string; icon: string; abou
     group: 'Finding jobs',
     items: [
       { id: 'watchlist', label: 'Companies', icon: 'M4 21V5l8-2v18M12 9l8 2v10M4 21h16M8 9v.01M8 13v.01M8 17v.01M16 14v.01M16 17v.01', about: 'Startups whose job boards are checked for you.' },
+      { id: 'sources', label: 'Sources', icon: 'M12 3v6M12 9l-7 5v4M12 9l7 5v4M12 9v9M3 20h4M10 20h4M17 20h4', about: 'Every way jobs reach Sobot: what each brought, how late it is, and its switch.' },
+      { id: 'postings', label: 'All postings', icon: 'M4 6h16M4 10h16M4 14h10M4 18h7M18 15l3 3-3 3', about: 'Every posting Sobot read on a company job board, kept or not.' },
       { id: 'answers', label: 'Saved answers', icon: 'M5 4h14v13H9l-4 3z M9 9h6M9 12h4', about: 'Answers the bot remembers and reuses on forms.' },
     ],
   },
@@ -300,6 +304,8 @@ function App() {
         {tab === 'outreach' && <OutreachTab data={data} reload={reload} />}
         {tab === 'contacts' && <ContactsTab data={data} reload={reload} />}
         {tab === 'watchlist' && <WatchTab data={data} reload={reload} />}
+        {tab === 'sources' && <SourcesTab />}
+        {tab === 'postings' && <PostingsTab data={data} profileId={activeId} />}
         {tab === 'answers' && <AnswersTab data={data} reload={reload} />}
         {tab === 'profile' && <ProfileTab />}
         {tab === 'profiles' && <ProfilesTab onEdit={() => go('profile')} />}

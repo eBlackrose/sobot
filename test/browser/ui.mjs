@@ -3,15 +3,18 @@ import { chromium } from 'playwright';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { NO_BOARD_HOSTS, POSTING_URL, leverBoard, standInBoards } from './standins.mjs';
 
-const ext = path.resolve('dist');
+const ext = path.resolve(process.env.SOBOT_OUT || 'dist');
 const shot = process.argv[2];
 const ctx = await chromium.launchPersistentContext(await mkdtemp(path.join(tmpdir(), 'sobot-ui-')), {
   channel: 'chromium',
   headless: true,
   viewport: { width: 1280, height: 800 },
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, NO_BOARD_HOSTS],
 });
+// The company boards are stand-ins: one made-up board with one posting, and no other board exists.
+await standInBoards(ctx, leverBoard);
 const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
 const id = new URL(sw.url()).host;
 const page = await ctx.newPage();
@@ -21,11 +24,8 @@ page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 await page.goto(`chrome-extension://${id}/dashboard.html`);
 await page.waitForSelector('nav button');
 
-// Real data path: add a job from a public board through the background, then look at it.
-const added = await page.evaluate(async () => {
-  const list = await (await fetch('https://api.lever.co/v0/postings/palantir?mode=json&limit=1')).json();
-  return chrome.runtime.sendMessage({ type: 'job.addUrl', url: list[0].hostedUrl });
-});
+// Add a job by its link: the background reads the posting from the company's board (a stand-in), then look at it.
+const added = await page.evaluate((url) => chrome.runtime.sendMessage({ type: 'job.addUrl', url }), POSTING_URL);
 console.log('job.addUrl ->', added.ok ? `${added.data.company} / ${added.data.title}` : added.error);
 
 for (const tab of ['overview', 'jobs', 'interviews', 'history', 'outreach', 'contacts', 'watchlist', 'answers', 'profile', 'profiles', 'settings', 'log']) {
@@ -168,7 +168,7 @@ const mine = () => page.evaluate(async () => { const id = (await chrome.storage.
 const p1 = await mine();
 check('select boxes, months and tags are saved', p1.prefs.target === 'both' && p1.gender === 'Female' && p1.state === 'TX' && p1.work[0].start === 'Mar 2021' && p1.work[0].tech === 'React, Postgres' && p1.skills === 'Languages: TypeScript', JSON.stringify({ t: p1.prefs.target, g: p1.gender, s: p1.state, w: p1.work[0].start, tech: p1.work[0].tech, sk: p1.skills }));
 // A skill jobs ask for is added with what the person did.
-await page.evaluate((pid) => new Promise((res) => { const q = indexedDB.open('sobot'); q.onsuccess = () => { q.result.transaction('jobs', 'readwrite').objectStore('jobs').put({ id: pid + '~gap', profileId: pid, source: 'jobright', ats: 'lever', title: 'Full Stack Engineer', company: 'Gap Co', remote: true, url: 'https://example.com/gap', discoveredAt: 1, status: 'new', statusAt: 1, analysis: { keywords: ['Kubernetes', 'React', 'Terraform'], strengths: [], gaps: [], mustHave: [], niceToHave: [], redFlags: [] } }).onsuccess = () => res(); }; }), p1.id);
+await page.evaluate((pid) => new Promise((res) => { const q = indexedDB.open('sobot'); q.onsuccess = () => { q.result.transaction('jobs', 'readwrite').objectStore('jobs').put({ id: pid + '~gap', profileId: pid, source: 'jobright', ats: 'lever', title: 'Full Stack Engineer', company: 'Gap Co', remote: true, url: 'https://example.com/gap', discoveredAt: 1, status: 'new', statusAt: 1, analysis: { keywords: ['Kubernetes', 'React', 'Terraform'], strengths: [], gaps: [], mustHave: [], niceToHave: [], redFlags: [] } }).onsuccess = () => { new BroadcastChannel('sobot-db').postMessage(['jobs']); res(); }; }; }), p1.id);
 await page.reload();
 await page.waitForSelector('#skillgaps .chip');
 check('skills jobs ask for and the profile lacks are listed', (await page.innerText('#skillgaps .tags')).replace(/\s+/g, ' ').trim() === 'Kubernetes 1 Terraform 1', await page.innerText('#skillgaps .tags'));
@@ -184,17 +184,14 @@ await page.waitForTimeout(900);
 const p2 = await mine();
 check('it lands in the chosen job, and a "no" is remembered', /Kubernetes: Moved the compiler/.test(p2.work[0].extra) && /Kubernetes/.test(p2.work[0].tech) && p2.skillsNo === 'Terraform');
 if (shot) await page.screenshot({ path: `${shot}-profile-full.png`, fullPage: true });
-await page.evaluate((pid) => new Promise((res) => { const q = indexedDB.open('sobot'); q.onsuccess = () => { q.result.transaction('jobs', 'readwrite').objectStore('jobs').delete(pid + '~gap').onsuccess = () => res(); }; }), p1.id);
+await page.evaluate((pid) => new Promise((res) => { const q = indexedDB.open('sobot'); q.onsuccess = () => { q.result.transaction('jobs', 'readwrite').objectStore('jobs').delete(pid + '~gap').onsuccess = () => { new BroadcastChannel('sobot-db').postMessage(['jobs']); res(); }; }; }), p1.id);
 const dl = page.waitForEvent('download');
 await page.click('text=Download resume PDF');
 check('standard resume PDF downloads from the profile', /Grace.*\.pdf/.test((await dl).suggestedFilename()));
 await page.click('nav button[data-tab="jobs"]');
 await page.waitForTimeout(500);
 check('new profile has no jobs', (await page.locator('main').innerText()).includes('No jobs here yet'));
-const again = await page.evaluate(async () => {
-  const list = await (await fetch('https://api.lever.co/v0/postings/palantir?mode=json&limit=1')).json();
-  return chrome.runtime.sendMessage({ type: 'job.addUrl', url: list[0].hostedUrl });
-});
+const again = await page.evaluate((url) => chrome.runtime.sendMessage({ type: 'job.addUrl', url }), POSTING_URL);
 check('same posting can be tracked separately per profile', again.ok && again.data.status === 'new' && again.data.id.includes('~'), again.ok ? again.data.id.slice(0, 40) : again.error);
 await page.selectOption('nav .who select', { index: 0 });
 await page.waitForTimeout(800);

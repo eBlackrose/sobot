@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { reusableAnswer } from '../shared/classify';
 import { db, exportAll, importAll } from '../shared/db';
+import { boardOfJob } from '../shared/feedText';
 import { send } from '../shared/messages';
 import { DEFAULT_SETTINGS, exportSetup, getProfile, getSettings, importSetup, saveSettings } from '../shared/settings';
 import { TONE } from '../shared/options';
 import type { Settings } from '../shared/types';
+import { FeedCard } from './Feed';
 import { Field, Pick, Tags } from './Inputs';
 import { OutreachMode } from './People';
 import { ago, useAction, type Data } from './hooks';
@@ -130,6 +132,7 @@ export function SettingsTab() {
           />
         </Field>
         {text('dailyApplyCap', 'Max applications per day', undefined, 'number')}
+        {text('applyPerCompanyDays', 'Days before autopilot applies to another job at the same company (0 = no limit)', undefined, 'number')}
         {text('applyDelaySec', 'Seconds between applications (min 30)', undefined, 'number')}
       </div>
       {check('tailorResume', 'Write a resume for each job and upload that (needs the work history in the profile). Off = always upload the uploaded resume file.')}
@@ -202,9 +205,19 @@ export function WatchTab({ data, reload }: { data: Data; reload: () => void }) {
   const [input, setInput] = useState('');
   const [domain, setDomain] = useState('');
   const { busy, error, run } = useAction(reload);
+  // Counted by the board a job's link is on: the company name on a job may be spelled another way than the one here.
+  const found = useMemo(() => {
+    const per = new Map<string, number>();
+    for (const j of data.jobs) {
+      const b = boardOfJob(j);
+      if (b) per.set(b, (per.get(b) ?? 0) + 1);
+    }
+    return per;
+  }, [data.jobs]);
   return (
     <section>
-      <p className="muted">Startups whose job boards are checked on a schedule. New roles that pass your filters are scored and added to Jobs.</p>
+      <FeedCard />
+      <p className="muted">Companies you follow. Their job boards are read every few minutes while Chrome is open. New roles that pass your filters are added to Jobs and get a fit score a few at a time, newest first.</p>
       <form
         className="bar"
         onSubmit={(e) => {
@@ -245,7 +258,7 @@ export function WatchTab({ data, reload }: { data: Data; reload: () => void }) {
               <td>
                 {c.ats}:{c.token}
               </td>
-              <td>{data.jobs.filter((j) => j.source === 'watchlist' && j.company === c.name).length}</td>
+              <td>{found.get(`${c.ats}:${c.token.toLowerCase()}`) ?? 0}</td>
               <td className="muted">
                 {ago(c.lastCheckedAt)} {c.lastError && <span className="err">{c.lastError}</span>}
               </td>
@@ -262,6 +275,13 @@ export function WatchTab({ data, reload }: { data: Data; reload: () => void }) {
               </td>
             </tr>
           ))}
+          {!data.watch.length && (
+            <tr>
+              <td colSpan={5} className="muted">
+                You follow no company yet. Paste the link of a company's job board above and press Add company.
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
     </section>

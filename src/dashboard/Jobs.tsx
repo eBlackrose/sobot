@@ -1,8 +1,11 @@
+import { siteFeedName } from '../shared/sites';
 import { useEffect, useMemo, useState } from 'react';
 import { patchJob } from '../shared/db';
+import { ledgerOf } from '../shared/ledger';
+import { boardSites, closedLine, foundLine, newestAt, ownDate, postedLine } from '../shared/feedText';
 import { formatMoney } from '../shared/salary';
 import { DEFAULT_SETTINGS, getSettings } from '../shared/settings';
-import { VIEWS, VIEW_LABEL, companyInfo, jobVerdict, sizeMax, viewOf, whyNotAuto, type View } from '../shared/startup';
+import { VIEWS, VIEW_LABEL, WAY_CHOICE, WAY_TAG, applyWay, companyInfo, jobVerdict, sizeMax, viewOf, whyNotAuto, type View } from '../shared/startup';
 import type { Job, JobStatus, Settings } from '../shared/types';
 import { JobPanel, label } from './JobPanel';
 import { Logo } from './Logo';
@@ -10,8 +13,10 @@ import { ago, useAction, type Data } from './hooks';
 
 export { label } from './JobPanel';
 
-type SortKey = 'company' | 'fit' | 'size' | 'founded' | 'updated';
-const SOURCE = { jobright: 'Jobright', watchlist: 'Companies list', manual: 'Added by hand' } as const;
+type SortKey = 'company' | 'fit' | 'size' | 'founded' | 'updated' | 'newest';
+const COLUMN = { company: 'Company', fit: 'Fit', size: 'People', founded: 'Founded', updated: 'Updated' } as const;
+const SOURCE = { jobright: 'Jobright', watchlist: 'Companies list', board: 'Company board', manual: 'Added by hand', site: 'Job site' } as const;
+const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
 
 export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
@@ -19,6 +24,7 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
   const [q, setQ] = useState('');
   const [minFit, setMinFit] = useState(0);
   const [source, setSource] = useState('');
+  const [way, setWay] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>();
   const [openId, setOpenId] = useState<string>();
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
@@ -48,25 +54,29 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
   useEffect(() => {
     if (!view && items.length) setView(counts.new ? 'new' : 'all');
   }, [items.length]);
-  const order = sort ?? { key: shown === 'new' || shown === 'other' ? ('fit' as const) : ('updated' as const), down: true };
+  // The order people have without choosing one: best fit first for jobs to decide on, last change first elsewhere.
+  const usual = shown === 'new' || shown === 'other' ? ('fit' as const) : ('updated' as const);
+  const order = sort ?? { key: usual, down: true };
 
   const rows = useMemo(() => {
     const text = q.trim().toLowerCase();
     const value = (it: (typeof items)[number]): string | number | undefined =>
-      order.key === 'company' ? it.j.company.toLowerCase() : order.key === 'fit' ? it.j.score : order.key === 'size' ? sizeMax(it.info.size) : order.key === 'founded' ? it.info.founded : it.j.statusAt;
+      order.key === 'company' ? it.j.company.toLowerCase() : order.key === 'fit' ? it.j.score : order.key === 'size' ? sizeMax(it.info.size) : order.key === 'founded' ? it.info.founded : order.key === 'newest' ? newestAt(it.j) : it.j.statusAt;
     return items
       .filter((it) => shown === 'all' || it.view === shown)
       .filter((it) => !text || `${it.j.company} ${it.j.title} ${it.j.location ?? ''}`.toLowerCase().includes(text))
       .filter((it) => !minFit || (it.j.score ?? 0) >= minFit)
       .filter((it) => !source || it.j.source === source)
+      .filter((it) => !way || applyWay(it.j) === way)
       .sort((a, b) => {
         const [x, y] = [value(a), value(b)];
         // Unknown always goes last, whichever way the column is sorted.
         if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1;
         return (x < y ? -1 : x > y ? 1 : 0) * (order.down ? -1 : 1);
       });
-  }, [items, shown, q, minFit, source, order.key, order.down]);
+  }, [items, shown, q, minFit, source, way, order.key, order.down]);
 
+  const led = useMemo(() => ledgerOf(data.applied), [data.applied]);
   const open = items.find((it) => it.j.id === openId);
   const picked = rows.filter((it) => checked.has(it.j.id));
   const canQueue = picked.filter((it) => it.j.status === 'new' && it.j.applyUrl);
@@ -74,16 +84,18 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
 
   const set = (j: Job, status: JobStatus) =>
     void run(j.id, async () => {
-      await patchJob(j.id, { status, ...(status === 'applied' && !j.appliedAt ? { appliedAt: Date.now(), appliedVia: 'manual' as const } : {}) });
+      // Queued by hand is the person's choice from here on, whoever queued it before.
+      await patchJob(j.id, { status, ...(status === 'queued' ? { queuedBy: undefined } : {}), ...(status === 'applied' && !j.appliedAt ? { appliedAt: Date.now(), appliedVia: 'manual' as const } : {}) });
     });
   const setMany = (list: typeof picked, status: JobStatus) =>
     void run('bulk', async () => {
-      for (const it of list) await patchJob(it.j.id, { status });
+      for (const it of list) await patchJob(it.j.id, { status, ...(status === 'queued' ? { queuedBy: undefined } : {}) });
       setChecked(new Set());
     });
   const go = (v: View) => {
     setView(v);
-    setSort(undefined);
+    // A column order belongs to one list; "newest first" is a choice like the filters beside it and stays.
+    setSort((cur) => (cur?.key === 'newest' ? cur : undefined));
     setChecked(new Set());
   };
   const sortBy = (key: SortKey) => setSort({ key, down: order.key === key ? !order.down : key !== 'company' });
@@ -117,7 +129,8 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
       {order.key === key ? (order.down ? ' ↓' : ' ↑') : ''}
     </th>
   );
-  const filtered = !!(q.trim() || minFit || source);
+  const filtered = !!(q.trim() || minFit || source || way);
+  const now = Date.now();
 
   return (
     <section className={open ? 'jobs split' : 'jobs'}>
@@ -151,6 +164,23 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
               </option>
             ))}
           </select>
+          <select value={way} onChange={(e) => setWay(e.target.value)} aria-label="How you apply" title="Sobot applies: it fills and submits the form. You press Submit: it fills the form and you submit. Apply yourself: you apply on the site.">
+            <option value="">Any way to apply</option>
+            {Object.entries(WAY_CHOICE).map(([k, name]) => (
+              <option key={k} value={k}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <select value={order.key === 'newest' ? 'newest' : sort ? 'column' : ''} onChange={(e) => setSort(e.target.value === 'newest' ? { key: 'newest', down: true } : undefined)} aria-label="Order of the list">
+            <option value="">{usual === 'fit' ? 'Best fit first' : 'Last change first'}</option>
+            <option value="newest">Newest first</option>
+            {sort && sort.key !== 'newest' && (
+              <option value="column">
+                By column: {COLUMN[sort.key]} {sort.down ? '↓' : '↑'}
+              </option>
+            )}
+          </select>
         </div>
 
         {adding && (
@@ -165,7 +195,7 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
               });
             }}
           >
-            <input className="wide" autoFocus placeholder="Paste a job link from Greenhouse, Lever, Ashby or Workable" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <input className="wide" autoFocus placeholder={`Paste a job link from ${boardSites()}`} value={url} onChange={(e) => setUrl(e.target.value)} />
             <button className="primary" disabled={!url || busy === 'add'}>
               {busy === 'add' ? 'Adding…' : 'Add'}
             </button>
@@ -209,6 +239,7 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
           <tbody>
             {rows.map(({ j, info, verdict }) => {
               const tooBig = (sizeMax(info.size) ?? 0) > limits.startupMaxSize;
+              const way = applyWay(j);
               const tooOld = !!info.founded && new Date().getFullYear() - info.founded > limits.startupMaxAge;
               const n = data.interviews.filter((i) => i.jobId === j.id).length;
               return (
@@ -224,13 +255,23 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
                         {verdict.tag}
                       </span>
                     )}
+                    {j.closedAt && (
+                      <span className="tag warn" title={`${closedLine(j, now)}.`}>
+                        Taken down
+                      </span>
+                    )}
+                    {way !== 'auto' && (j.status === 'new' || j.status === 'queued') && (
+                      <span className="tag soft" data-way={way} title={WAY_TAG[way].title}>
+                        {WAY_TAG[way].label}
+                      </span>
+                    )}
                     <div className="role-in">{j.title}</div>
-                    <div className="muted src">{[SOURCE[j.source], j.appliedVia && j.appliedVia !== j.source && `applied via ${j.appliedVia}`, n > 0 && `${n} interview${n > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}</div>
+                    <div className="muted src">{[j.source === 'site' && j.via ? `via ${siteFeedName(j.via)}` : SOURCE[j.source], j.appliedVia && j.appliedVia !== j.source && `applied via ${j.appliedVia}`, n > 0 && `${n} interview${n > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}</div>
                   </td>
                   <td className="hs">
                     {j.title}
-                    <div className="muted">{[j.location, j.postedAt && `posted ${ago(j.postedAt)}`, j.salary, j.analysis?.salaryAsk ? `ask ${formatMoney(j.analysis.salaryAsk)}` : '', j.resume ? 'resume ready' : ''].filter(Boolean).join(' · ')}</div>
-                    {j.status === 'new' && verdict.kind !== 'no' && whyNotAuto(j, verdict, limits) && <div className="muted">Not auto-applied: {whyNotAuto(j, verdict, limits)}</div>}
+                    <div className="muted">{[j.location, lower(postedLine(j, now)), !ownDate(j) && lower(foundLine(j, now)), j.salary, j.analysis?.salaryAsk ? `ask ${formatMoney(j.analysis.salaryAsk)}` : '', j.resume ? 'resume ready' : ''].filter(Boolean).join(' · ')}</div>
+                    {j.status === 'new' && verdict.kind !== 'no' && whyNotAuto(j, verdict, limits, Date.now(), led) && <div className="muted">Not auto-applied: {whyNotAuto(j, verdict, limits, Date.now(), led)}</div>}
                   </td>
                   <td className="n" title={j.scoreReason}>
                     <span className={`fit ${(j.score ?? 0) >= 85 ? 'hi' : (j.score ?? 0) >= 70 ? 'mid' : ''}`}>{j.score ?? '–'}</span>

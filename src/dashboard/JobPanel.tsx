@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react';
 import { db, patchJob } from '../shared/db';
+import { closedLine, foundLine, postedLine } from '../shared/feedText';
 import { formatMoney } from '../shared/salary';
-import type { Verdict } from '../shared/startup';
+import { siteFeedName } from '../shared/sites';
+import { applyWay, type Verdict } from '../shared/startup';
 import type { CompanyInfo, Job, JobStatus } from '../shared/types';
 import { InterviewCard, InterviewForm } from './History';
 import { JobAnalysis, JobResume } from './JobInsight';
@@ -46,6 +48,9 @@ export function JobPanel({ j, info, verdict, data, run, busy, error, set, close,
   const contacts = data.contacts.filter((c) => c.jobIds.includes(j.id));
   const interviews = data.interviews.filter((i) => i.jobId === j.id).sort((a, b) => a.at - b.at);
   const link = j.applyUrl || j.url;
+  const way = applyWay(j);
+  const now = Date.now();
+  const posted = postedLine(j, now);
   const [tone, verdictText] = verdict.tag ? (['bad', OUT[verdict.tag]] as const) : VERDICT[verdict.kind];
   const facts: [string, React.ReactNode][] = [
     ['People', info.size],
@@ -114,13 +119,23 @@ export function JobPanel({ j, info, verdict, data, run, busy, error, set, close,
           {info.stage && <span className="tag">{info.stage}</span>}
           {j.location && <span className="tag soft">{j.location}</span>}
           {(j.salary || j.analysis?.salaryAsk) && <span className="tag soft">{j.salary || `ask ${formatMoney(j.analysis!.salaryAsk)}`}</span>}
+          {posted && <span className="tag soft">{posted}</span>}
         </div>
         <div className="jp-actions">
-          {j.status === 'new' && (
+          {j.status === 'new' && way !== 'self' && (
             <>
               <button className="primary" disabled={!j.applyUrl} onClick={() => set(j, 'queued')}>
                 Queue to apply
               </button>
+              <button onClick={() => set(j, 'skipped')}>Skip</button>
+            </>
+          )}
+          {j.status === 'new' && way === 'self' && (
+            <>
+              <button className="primary" data-way="self" onClick={() => window.open(link, '_blank', 'noopener')}>
+                Open the posting
+              </button>
+              <button onClick={() => set(j, 'applied')}>Mark as applied</button>
               <button onClick={() => set(j, 'skipped')}>Skip</button>
             </>
           )}
@@ -149,8 +164,11 @@ export function JobPanel({ j, info, verdict, data, run, busy, error, set, close,
             Open posting ↗
           </a>
         </div>
+        {j.status === 'new' && j.applyUrl && way === 'self' && <p className="muted">Sobot cannot fill the form on this site. Open the posting, apply there, then press Mark as applied.</p>}
+        {j.status === 'new' && way === 'help' && <p className="muted">Sobot fills this form and leaves the Submit button to you: it does not submit on this site by itself yet.</p>}
         {j.status === 'new' && !j.applyUrl && <p className="muted">This job has no link to an application form, so Sobot cannot apply by itself. Open the posting, apply by hand, then set the status to applied.</p>}
         {j.status === 'applying' && <p className="muted">Sobot is working on this job now.</p>}
+        {j.closedAt && <p className="warn">{closedLine(j, now)}.{!j.appliedAt && ' Sobot does not apply to it by itself.'}</p>}
         {(j.status === 'needs_review' || j.status === 'failed') && <p className="warn">{j.error || 'This application needs you.'} Open the form, finish it and press Submit there; Sobot records it. It will not try this job again by itself.</p>}
         {error && <p className="err">{error}</p>}
         <div className="jp-tabs" role="tablist">
@@ -333,7 +351,9 @@ export function JobPanel({ j, info, verdict, data, run, busy, error, set, close,
         {tab === 'posting' && (
           <>
             <p className="muted">
-              Found {when(j.discoveredAt)} · {j.source === 'jobright' ? 'Jobright' : j.source === 'watchlist' ? 'Companies list' : 'added by hand'}
+              {/* A date without a time of day has no exact time to show. */}
+              {posted && `${posted}${j.postedKind === 'day' ? '' : ` (${when(j.postedAt)})`} · `}
+              {foundLine(j, now)} ({when(j.discoveredAt)}) · {j.source === 'jobright' ? 'Jobright' : j.source === 'watchlist' ? 'Companies list' : j.source === 'board' ? 'company board' : j.source === 'site' ? `via ${siteFeedName(j.via)}` : 'added by hand'}
               {j.ats !== 'other' ? ` · ${j.ats} form` : ''}
             </p>
             {j.description ? <pre className="posting">{j.description}</pre> : <p className="muted">No description was saved for this job. Open the posting to read it.</p>}

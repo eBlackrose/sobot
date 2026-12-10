@@ -13,6 +13,10 @@
     "e2e": "node build.mjs && node test/browser/e2e.mjs",
     "jobright": "node build.mjs && node test/browser/jobright.mjs",
     "flow": "node build.mjs && node test/browser/flow.mjs",
+    "feed": "node build.mjs && node test/browser/feed.mjs",
+    "upgrade": "node build.mjs && node test/browser/upgrade.mjs",
+    "sites": "node build.mjs && node test/browser/sites.mjs",
+    "probe": "node scripts/probe.mjs",
     "icons": "node scripts/icons.mjs"
   },
   "license": "UNLICENSED",

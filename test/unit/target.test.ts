@@ -7,7 +7,7 @@ import { DECLINE, matchOption } from '../../src/shared/classify';
 import { parseJobrightPage } from '../../src/shared/jobright';
 import { DEFAULT_SETTINGS, EMPTY_PROFILE } from '../../src/shared/settings';
 import { jobVerdict } from '../../src/shared/startup';
-import { misfit, placeOf, titleFits } from '../../src/shared/target';
+import { mayFit, misfit, placeOf, saysRemote, titleFits, titleMisfit } from '../../src/shared/target';
 import type { Job } from '../../src/shared/types';
 
 describe('target role', () => {
@@ -65,6 +65,145 @@ describe('remote only', () => {
     const me = { ...EMPTY_PROFILE, country: 'United States', authorizedToWork: 'yes' as const, requiresSponsorship: 'no' as const, salaryFloor: '140000', salaryTarget: '170000' };
     expect(profileForJobAnswers(me, job)).toMatchObject({ authorizedToWork: '', requiresSponsorship: '' });
     expect(profileForJobAnswers(me, { ...job, location: 'Remote, US' })).toMatchObject({ authorizedToWork: 'yes', requiresSponsorship: 'no', salaryExpectation: '$170,000' });
+  });
+});
+
+describe('first look at a posting from a board', () => {
+  const rules = DEFAULT_SETTINGS;
+  it('judges the title alone, with the reason misfit gives', () => {
+    expect(titleMisfit('Senior Full Stack Engineer', rules)).toBeUndefined();
+    expect(titleMisfit('Backend Engineer', rules)).toEqual({ tag: 'Other role', why: 'the title is not a Full-stack + AI one' });
+    expect(titleMisfit('Full Stack Intern', rules)).toEqual({ tag: 'Other role', why: 'the title contains "intern", which you skip' });
+    expect(titleMisfit('Backend Engineer', { ...rules, titleInclude: 'backend' })).toBeUndefined();
+    expect(titleMisfit('AI Engineer', { ...rules, target: 'fullstack' })?.why).toBe('the title is not a Full-stack one');
+  });
+  it('leaves misfit as it was: the title first, then the place', () => {
+    for (const title of ['Backend Engineer', 'Full Stack Intern', 'Principal AI Engineer']) {
+      expect(misfit({ title, location: 'Remote - US', remote: true }, rules), title).toEqual(titleMisfit(title, rules));
+      expect(misfit({ title, location: 'New York, NY', remote: false }, rules)?.tag, title).toBe('Other role');
+    }
+    expect(misfit({ title: 'Full Stack Engineer', location: 'New York, NY', remote: false }, rules)).toEqual({ tag: 'Not remote', why: 'the job is not fully remote, or does not say that it is' });
+    expect(misfit({ title: 'Full Stack Engineer', location: 'United States' }, rules)?.tag).toBe('Not remote');
+    expect(misfit({ title: 'Full Stack Engineer', location: 'Remote - US', remote: true }, rules)).toBeUndefined();
+  });
+  it('lets a posting through when the title fits and nothing says office', () => {
+    const title = 'Full Stack Engineer';
+    // A country or a city says nothing yet: the posting's text decides later.
+    for (const location of ['United States', 'New York, NY', 'Remote - US', undefined]) expect(mayFit({ title, location }, rules), location).toBe(true);
+    expect(mayFit({ title, location: 'Remote - US', remote: true }, rules)).toBe(true);
+    expect(mayFit({ title: 'Backend Engineer', location: 'Remote - US', remote: true }, { ...rules, titleInclude: 'backend' })).toBe(true);
+  });
+  it('stops a posting on the title, on a site that says not remote, and on a place that says office', () => {
+    const title = 'Full Stack Engineer';
+    expect(mayFit({ title: 'Backend Engineer', location: 'Remote - US', remote: true }, rules)).toBe(false);
+    expect(mayFit({ title: 'Full Stack Intern', location: 'Remote - US', remote: true }, rules)).toBe(false);
+    expect(mayFit({ title, location: 'Remote - US', remote: false }, rules)).toBe(false);
+    for (const location of ['Hybrid - New York', 'San Francisco (On-site)', 'Onsite, Denver', 'Austin, TX - In-Office', 'Remote; Hybrid (Boston)']) expect(mayFit({ title, location }, rules), location).toBe(false);
+  });
+});
+
+describe('text that says the job is remote', () => {
+  it('takes a plain statement', () => {
+    for (const t of [
+      'This is a fully remote position.',
+      'Acme is 100% remote.',
+      'We are a remote-first company with people in nine states.',
+      'This is a remote role.',
+      'This is a full-time remote position on our web team.',
+      'This position is remote.',
+      'You can work from anywhere.',
+      'This role is remote within the United States.',
+      'We hire remote across the US and Canada.',
+      'Location: Remote (US)',
+      'Location: Remote - United States',
+      'Texas; Remote (US)',
+      'This is a remote role. It is not a hybrid role.',
+    ]) expect(saysRemote(t), t).toBe(true);
+  });
+  it('does not take a maybe', () => {
+    for (const t of [
+      '',
+      'Acme is a remote-friendly company.',
+      'This role is hybrid or remote.',
+      'This role can be remote or hybrid within the United States.',
+      'Location: Hybrid/Remote - US',
+      'This is a fully remote or in person role.',
+      'Hybrid or fully remote, depending on the team.',
+      'We are hiring for a remote role.',
+      'You will lead a remote team and look after remote servers.',
+      'Hopefully remote some day.',
+      'Perks: work from anywhere for 4 weeks a year.',
+    ]) expect(saysRemote(t), t).toBe(false);
+  });
+  it('does not take a statement the same text takes back', () => {
+    for (const t of [
+      'Remote work is not possible for this role.',
+      'There is no remote option for this role, although other teams are fully remote.',
+      'This is not a fully remote role.',
+      "This role isn't fully remote.",
+      'This is a hybrid role. Some of our other teams are fully remote.',
+      'We are in the office 3 days a week; the rest of the week is fully remote.',
+    ]) expect(saysRemote(t), t).toBe(false);
+  });
+  it('does not take a statement with a "not" a few words before it', () => {
+    for (const t of [
+      "This isn't a fully remote role.",
+      'This is not a 100% remote role.',
+      'Please note this is not a completely remote position.',
+      'This position cannot be fully remote.',
+      'This role is not eligible to be fully remote.',
+      'We do not offer fully remote arrangements.',
+      'We are unable to consider fully remote applicants.',
+      'This role is no longer fully remote.',
+      'There is no fully remote option.',
+      "Acme isn't a remote-first company.",
+      "You can't work from anywhere in this role.",
+      'Unlike fully remote companies, we work together in person.',
+      'We offer hybrid work rather than fully remote roles.',
+      'This is an office job instead of a fully remote one.',
+      'This role is never fully remote.',
+      'Location: Non-Remote - US',
+    ]) expect(saysRemote(t), t).toBe(false);
+  });
+  it('reads curly apostrophes and non-breaking spaces as the plain ones', () => {
+    for (const t of ['This isn\u2019t a fully remote role.', 'Acme isn&#8217;t a remote-first company.', 'You can&rsquo;t work from anywhere.']) expect(saysRemote(t), t).toBe(false);
+    for (const t of ['This is a\u00a0fully\u00a0remote role.', 'We\u2019re a remote-first company.', 'Location: Remote\u00a0(US)']) expect(saysRemote(t), t).toBe(true);
+  });
+  it('still takes a statement when the "not" is about something else', () => {
+    for (const t of [
+      "We don't have an office and are fully remote.",
+      "We don't have offices, so everyone is fully remote.",
+      'We do not have an office because we are fully remote.',
+      'This is not a hybrid role (fully remote).',
+      'Not your usual job - fully remote.',
+      'There is no office. Acme is 100% remote.',
+      'Not only are we fully remote, we always have been.',
+      'We are not just fully remote, we also work when we like.',
+      "We don't commute so we are fully remote.",
+      "We don't commute since we are fully remote.",
+      // Too many words in between to be about the same thing.
+      'We do not ask anyone to sit in an office when the whole team is fully remote.',
+      "Can't relocate? No problem: we are remote-first.",
+    ]) expect(saysRemote(t), t).toBe(true);
+  });
+  it('does not take the perk of a few weeks a year away from the office', () => {
+    for (const t of [
+      'We have a hybrid work environment and 4 weeks of work from anywhere per year.',
+      'You get 30 days to work from anywhere each year.',
+      'Four weeks a year to work from anywhere.',
+      'Enjoy our work from anywhere policy.',
+      'Benefits: work from anywhere (4 weeks per year).',
+    ]) expect(saysRemote(t), t).toBe(false);
+    for (const t of ['You can work from anywhere in the United States.', 'Work from anywhere (US only).']) expect(saysRemote(t), t).toBe(true);
+  });
+  it('does not take a list of ways to work', () => {
+    for (const t of ['This role is remote, hybrid, or onsite.', 'The position is remote, hybrid or in-office depending on the team.', 'Fully remote, hybrid, or in-office: your choice.', 'This role is hybrid, remote, or on-site.']) expect(saysRemote(t), t).toBe(false);
+    // A comma before something else is no list.
+    for (const t of ['This role is remote, and we have no office.', 'No office, fully remote.', 'This role is not hybrid, it is fully remote.']) expect(saysRemote(t), t).toBe(true);
+  });
+  it('takes "this is a remote position" with other words after "remote"', () => {
+    for (const t of ['This is a remote, full-time position.', 'This is a remote full-time role.', 'This is a remote contract position based in the US.']) expect(saysRemote(t), t).toBe(true);
+    for (const t of ['This is a remote or hybrid position.', 'This is a remote-friendly, full-time position.', 'This is a remote, hybrid, or in-office role.']) expect(saysRemote(t), t).toBe(false);
   });
 });
 

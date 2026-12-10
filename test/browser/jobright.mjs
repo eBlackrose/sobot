@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { NO_BOARD_HOSTS, standInBoards } from './standins.mjs';
 
 const dir = 'public/jobright pages';
 const listFile = `${dir}/Job Recommendations _ Jobright AI.html`;
@@ -23,13 +24,15 @@ const APPLIED = `<!doctype html><body style="margin:0"><div>Jobs (130)</div><div
   setTimeout(more, 1500);
   box.addEventListener('scroll', () => { if (!busy && box.scrollTop + box.clientHeight > box.scrollHeight - 200) { busy = true; setTimeout(more, 700); } });
 </script>`;
-const ext = path.resolve('dist');
+const ext = path.resolve(process.env.SOBOT_OUT || 'dist');
 const ctx = await chromium.launchPersistentContext(await mkdtemp(path.join(tmpdir(), 'sobot-jr-')), {
   channel: 'chromium',
   headless: true,
   viewport: { width: 1400, height: 900 },
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, NO_BOARD_HOSTS],
 });
+// The apply links name company boards, which the feed then reads by itself. None of them exists here, and no real one is asked.
+await standInBoards(ctx);
 let detailFetches = 0;
 await ctx.route('https://jobright.ai/**', (r) => {
   const u = new URL(r.request().url());
@@ -90,7 +93,7 @@ check('Start applying with nothing queued says what to do', !empty.ok && /press 
 
 // A job on a site without a form filler: the person is told, the queue does not wait in silence.
 await ctx.route('https://careers.example.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<h1>Engineer</h1><button>Apply</button>' }));
-await dash.evaluate(() => new Promise((res) => { const q = indexedDB.open('sobot'); q.onsuccess = () => { const s = q.result.transaction('jobs', 'readwrite').objectStore('jobs'); const g = s.getAll(); g.onsuccess = () => { s.put({ ...g.result[0], status: 'queued', applyUrl: 'https://careers.example.com/1' }).onsuccess = () => res(); }; }; }));
+await dash.evaluate(() => new Promise((res) => { const q = indexedDB.open('sobot'); q.onsuccess = () => { const s = q.result.transaction('jobs', 'readwrite').objectStore('jobs'); const g = s.getAll(); g.onsuccess = () => { s.put({ ...g.result[0], status: 'queued', applyUrl: 'https://careers.example.com/1' }).onsuccess = () => { new BroadcastChannel('sobot-db').postMessage(['jobs']); res(); }; }; }; }));
 const started = await call(dash, { type: 'queue.start' });
 let st;
 for (let i = 0; i < 20 && !st?.note; i++) { await dash.waitForTimeout(1000); st = (await call(dash, { type: 'queue.status' })).data; }

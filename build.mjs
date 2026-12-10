@@ -3,7 +3,8 @@ import { watch } from 'node:fs';
 import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 
 const dev = process.argv.includes('--watch');
-const out = 'dist';
+// SOBOT_OUT: build somewhere else, so the extension loaded from dist/ in your own Chrome does not reload itself.
+const out = process.env.SOBOT_OUT || 'dist';
 
 async function buildAll() {
   const built = Date.now();
@@ -30,7 +31,7 @@ async function buildAll() {
     // Content scripts must be classic scripts.
     build({
       ...common,
-      entryPoints: { 'content-autofill': 'src/content/autofill/index.ts', 'content-jobright': 'src/content/jobright.ts', 'content-chatgpt': 'src/content/chatgpt.ts' },
+      entryPoints: { 'content-autofill': 'src/content/autofill/index.ts', 'content-jobright': 'src/content/jobright.ts', 'content-chatgpt': 'src/content/chatgpt.ts', 'content-sites': 'src/content/sites/index.ts' },
       format: 'iife',
     }),
     // Extension pages.

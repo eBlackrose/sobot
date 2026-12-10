@@ -194,7 +194,7 @@ async function decide() {
   const b = blockers();
   if (captchaChallenge()) b.push('A captcha needs you');
   const auto = ctx.queued && ctx.mode === 'auto';
-  if (!b.length && auto) return submit();
+  if (!b.length && auto) return submit('bot');
   if (b.length) {
     panel.setStatus(`${b.length} thing(s) need you before submitting`, 'warn');
     if (auto) await report('needs_review', b.slice(0, 4).join(' · '));
@@ -284,11 +284,23 @@ async function watchOutcome(byBot: boolean) {
   reported = false;
 }
 
-async function submit() {
+/** Tell the background that Submit is about to be pressed, so the press is on record even if no confirmation follows. */
+const submitting = (by: 'bot' | 'person') => send<string | null>({ type: 'page.submitting', url: location.href, by });
+
+/**
+ * Press the form's submit button. `by`: Sobot by itself ('bot'), or the person through the panel's button ('person').
+ * Sobot presses only after the background wrote the press down and allowed it; no answer means no press.
+ */
+async function submit(by: 'bot' | 'person') {
   const btn = submitButton();
   if (!btn) {
     panel.setStatus('Could not find the submit button', 'warn');
     return report('needs_review', 'Submit button not found');
+  }
+  const no = await submitting(by).catch(() => (by === 'bot' ? 'Sobot could not record this application, so it did not press Submit. Press the button on the page yourself, or try again.' : null));
+  if (no) {
+    panel.setStatus(no, 'warn');
+    return report('needs_review', no);
   }
   snapshot();
   botSubmitting = true;
@@ -303,6 +315,7 @@ let botSubmitting = false;
 function watchHumanSubmit() {
   const onSubmit = () => {
     if (botSubmitting) return;
+    void submitting('person').catch(() => {});
     snapshot();
     void watchOutcome(false);
   };
@@ -349,7 +362,7 @@ async function init() {
   ctx = await send<PageContext>({ type: 'page.context', url: location.href, title: h1 });
   panel = new Panel({
     onFill: () => void run().catch((e) => panel.setStatus(String(e.message ?? e), 'warn')),
-    onSubmit: () => void submit(),
+    onSubmit: () => void submit('person'),
     onMarkApplied: () => {
       snapshot();
       void report('applied').then(() => panel.setStatus('Marked as applied', 'ok'));
@@ -360,7 +373,7 @@ async function init() {
     if (m?.type === 'sobot.fill') void run().catch((e) => panel.setStatus(String(e.message ?? e), 'warn'));
   });
 
-  if (ctx.alreadyApplied) return panel.setStatus('You already applied to this job. Not filling again.', 'warn');
+  if (ctx.alreadyApplied) return panel.setStatus('You already applied to this job, or Submit was already pressed for it. Not filling again.', 'warn');
   if (!ctx.ready) return panel.setStatus('Setup is not finished. Open the Sobot dashboard: Home lists what is missing.', 'warn');
   if (ctx.queued) await run().catch((e) => report('failed', String(e.message ?? e)));
   else panel.setStatus('Ready. Press Fill to complete this form.');

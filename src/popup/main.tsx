@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseAtsUrl } from '../shared/ats';
+import { isBoardSite } from '../shared/kinds';
 import { send } from '../shared/messages';
 import { getActiveProfileId, listProfiles } from '../shared/settings';
 
@@ -34,7 +35,7 @@ function Popup() {
   };
   const ref = tab?.url ? parseAtsUrl(tab.url) : undefined;
   const onJobright = /^https:\/\/([\w-]+\.)?jobright\.ai\//.test(tab?.url ?? '');
-  const board = ref?.token && ['greenhouse', 'lever', 'ashby', 'workable'].includes(ref.ats);
+  const board = ref?.token && isBoardSite(ref.ats);
 
   return (
     <div className="popup">

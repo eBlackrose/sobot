@@ -6,7 +6,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const ext = path.resolve('dist');
+const ext = path.resolve(process.env.SOBOT_OUT || 'dist');
 const profile = {
   firstName: 'Testy', lastName: 'McTestface', email: 'testy.mctestface@example.com', phone: '+1 512 555 0100',
   city: 'Austin', state: 'Texas', country: 'United States', postalCode: '78701', address: '1 Test St',
@@ -45,10 +45,11 @@ const ctx = await chromium.launchPersistentContext(await mkdtemp(path.join(tmpdi
 });
 const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
 // Dummy key: AI answering fails cleanly, so this exercises the deterministic path only.
+// The feed is off: the boards behind these live forms must not be read in the background by a test.
 await sw.evaluate(async (profile) => {
   // Let the extension finish creating its first profile, then fill that profile in.
   for (let i = 0; i < 50 && !(await chrome.storage.local.get('profileIds')).profileIds; i++) await new Promise((r) => setTimeout(r, 100));
-  await chrome.storage.local.set({ 'profile:default': { ...profile, id: 'default', label: 'Test', prefs: {} }, profileIds: ['default'], activeProfile: 'default', settings: { aiProvider: 'openai', openaiKey: 'sk-test-invalid', applyMode: 'review' } });
+  await chrome.storage.local.set({ 'profile:default': { ...profile, id: 'default', label: 'Test', prefs: {} }, profileIds: ['default'], activeProfile: 'default', settings: { aiProvider: 'openai', openaiKey: 'sk-test-invalid', applyMode: 'review', feedOn: false } });
 }, profile);
 
 for (const url of urls) {

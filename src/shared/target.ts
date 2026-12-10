@@ -54,12 +54,60 @@ const OFFICE =
   /\b((\d|one|two|three|four|five)(\s?(-|–|to)\s?\d)?\+? days? (a|per|each|every|\/) ?week (in|at|from|on)[- ]?(the |our |an? |site)?(\w+ ){0,2}(office|site|hq)|(in|from) (the |our )?office,? (at least |for )?(\d|two|three|four|five)|(?<!not an? |or )(hybrid|on-?site|in-?office|in-?person) (role|position|job|schedule)|this (role|position|job) is (an? )?(hybrid|on-?site|in-?office|in-?person)|not (a )?(fully )?remote|remote work is not|no remote)\b/i;
 const MUST_LIVE = /\b(?:must (?:be|live|reside)|(?:only )?(?:open|available) (?:only )?to (?:candidates|applicants|people)|you (?:are|live|reside)|candidates must be)\s+(?:\w+\s+){0,3}?(?:in|from|within)\s+([^.\n;]{3,70})/i;
 
+/** A place label that says the job is not remote. */
+const OFFICE_PLACE = /\b(hybrid|on-?site|in-?office)\b/i;
+
+// Wordings that mention remote work without promising it. They are taken out before looking for a promise.
+// The last two are lists: "remote, hybrid or on-site", "hybrid, remote or in-office".
+const HALF_REMOTE =
+  /\bremote[- ](friendly|eligible|optional|flexible)\b|\b(hybrid|on[- ]?site|in[- ]?person|office)[- ]?(or|and|\/|&)[- ]?(fully |100% )?remote\b|\bremote[- ]?(or|and|\/|&)[- ]?(hybrid|on[- ]?site|in[- ]?office|in[- ]?person|office)\b|\b(hybrid|on[- ]?site|in[- ]?office|in[- ]?person), ?((or|and) )?(fully |100% )?remote\b|\bremote, ?((or|and) )?(hybrid|on[- ]?site|in[- ]?office|in[- ]?person)\b/gi;
+const NAMED_PLACE = `(?:${US.source}|${ABROAD.source})`;
+const FULLY_REMOTE = `(?:fully|100%|completely|entirely)[- ]remote`;
+const FROM_ANYWHERE = `work(?:ing|s)? (?:remotely )?from anywhere`;
+const REMOTE_SAID = new RegExp(
+  [
+    `(?<![a-z\\d])${FULLY_REMOTE}\\b`,
+    `\\bremote[- ]first\\b`,
+    // "this is a remote role", "this is a full-time, remote position", "this is a remote, full-time position"
+    `\\bthis is an? ([\\w-]+,? ){0,2}remote,? ([\\w-]+,? ){0,2}(role|position|job|opportunity)\\b`,
+    `\\b(this|the) (role|position|job|opportunity) is (an? )?remote\\b`,
+    // Not the perk of a few weeks a year away from the office: "work from anywhere for 4 weeks", "4 weeks of work from anywhere", "our work from anywhere policy".
+    `(?<!\\b(?:weeks?|days?|months?)(?: (?:a|per|each) year)? (?:of |to )?)\\b${FROM_ANYWHERE}\\b(?! \\(?(?:for |up to |\\d|weeks?\\b|days?\\b|months?\\b|polic|program|benefit|perk|allowance))`,
+    `\\bremote,? ((with)?in|across|throughout|(from )?anywhere in) (the )?${NAMED_PLACE}`,
+    // "Remote (US)", "Remote - United States", "Remote, Canada"
+    `\\bremote ?(\\(|[-–—,:] ?)(the )?${NAMED_PLACE}`,
+  ].join('|'),
+  'i',
+);
+// A promise the same sentence takes back: "this is not a 100% remote role", "cannot be fully remote", "we aren't remote-first", "no longer fully remote", "non-remote".
+// The "not" and the promise must be close and in one part of the sentence, so "we don't have an office and are fully remote" still counts.
+const REMOTE_DENIED = new RegExp(
+  [
+    `(?:\\b(?:not(?! only| just)|never|cannot|unable|unlike|rather than|instead of)|n't)\\b(?:(?! (?:and|but|so|since|because|-) )[^.!?;:,()\\n–—]){0,25}?(?<![a-z\\d])(?:${FULLY_REMOTE}|remote[- ]first|${FROM_ANYWHERE})\\b`,
+    `\\bno (?:longer )?${FULLY_REMOTE}\\b`,
+    `\\bnon[- ]?remote\\b`,
+  ].join('|'),
+  'i',
+);
+
+/**
+ * Does a posting's own text say the job is done remotely? Strong statements only: "fully remote", "100% remote", "remote-first company",
+ * "this is a remote role", "work from anywhere", "remote within the United States", "Remote (US)".
+ * "remote-friendly", "hybrid or remote" and "remote work is not" do not count.
+ */
+export function saysRemote(text: string): boolean {
+  // Postings are written with curly apostrophes and non-breaking spaces ("isn’t a fully remote role"); the patterns use the plain ones.
+  const plain = text.replace(/[\u00a0\u202f]/g, ' ').replace(/[\u2018\u2019]|&(#8217|#x2019|rsquo);/gi, "'");
+  if (OFFICE.test(plain) || REMOTE_DENIED.test(plain)) return false;
+  return REMOTE_SAID.test(plain.replace(HALF_REMOTE, ' '));
+}
+
 export type Place = 'remote' | 'abroad' | 'no';
 
 /** Is the job remote, and may someone in this country do it? */
 export function placeOf(j: Pick<Job, 'location' | 'remote' | 'description'>, country = ''): Place {
   const loc = j.location ?? '';
-  if (/\b(hybrid|on-?site|in-?office)\b/i.test(loc)) return 'no';
+  if (OFFICE_PLACE.test(loc)) return 'no';
   if (!j.remote && !/\bremote\b/i.test(loc) && !WORLD.test(loc)) return 'no';
   if (OFFICE.test(j.description ?? '')) return 'no';
   const limit = j.description?.match(MUST_LIVE)?.[1];
@@ -76,11 +124,23 @@ export interface Misfit {
   why: string;
 }
 
+/** Why the title alone rules a job out. misfit() uses this for its title step. */
+export function titleMisfit(title: string, s: Rules): Misfit | undefined {
+  const out = words(s.titleExclude).find((x) => has(title, [x]));
+  if (out) return { tag: 'Other role', why: `the title contains "${out}", which you skip` };
+  if (!titleFits(title, s.target) && !has(title, words(s.titleInclude))) return { tag: 'Other role', why: `the title is not a ${TARGETS[s.target || 'both'].label} one` };
+  return undefined;
+}
+
+/** First look at a posting whose text is not known yet: the title is right and nothing says it is on site or hybrid. */
+export function mayFit(p: Pick<Job, 'title' | 'location' | 'remote'>, s: Rules): boolean {
+  return !titleMisfit(p.title, s) && p.remote !== false && !OFFICE_PLACE.test(p.location ?? '');
+}
+
 /** Why a job is not one this person is looking for: the title, or where it can be done. Nothing when it is. */
 export function misfit(j: Pick<Job, 'title' | 'location' | 'remote' | 'description' | 'score'>, s: Rules): Misfit | undefined {
-  const out = words(s.titleExclude).find((x) => has(j.title, [x]));
-  if (out) return { tag: 'Other role', why: `the title contains "${out}", which you skip` };
-  if (!titleFits(j.title, s.target) && !has(j.title, words(s.titleInclude))) return { tag: 'Other role', why: `the title is not a ${TARGETS[s.target || 'both'].label} one` };
+  const title = titleMisfit(j.title, s);
+  if (title) return title;
   const place = placeOf(j, s.country);
   if (place === 'no') return { tag: 'Not remote', why: 'the job is not fully remote, or does not say that it is' };
   if (place === 'abroad' && j.score !== undefined && j.score < ABROAD_FIT) return { tag: 'Other country', why: `remote, but only from another country, and the fit is below ${ABROAD_FIT}` };
