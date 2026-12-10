@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { scanFields } from '../../src/content/autofill/fields';
-import { setSelect, setValue } from '../../src/content/autofill/setters';
+import { pickOption, setSelect, setValue, typeText } from '../../src/content/autofill/setters';
 import { applyUrlFor, formUrl, jobKey, parseAtsUrl } from '../../src/shared/ats';
 import { DECLINE, matchOption, profileHolds, questionKey, resolveField, reusableAnswer, stillUnanswered } from '../../src/shared/classify';
 import { jobLine } from '../../src/shared/resume';
@@ -166,5 +166,31 @@ describe('dom', () => {
     expect(setValue(f[0].el as HTMLInputElement, 'Ada')).toBe(true);
     expect(setSelect(f[2].el as HTMLSelectElement, 'United States')).toBe(true);
     expect(scanFields()[2].current).toBe('United States');
+  });
+});
+
+describe('a search box for a place', () => {
+  it('is typed into one letter at a time, and typing stops once the list shows the place', async () => {
+    document.body.innerHTML = '<input id="loc">';
+    const input = document.getElementById('loc') as HTMLInputElement;
+    const seen: string[] = [];
+    const keys: string[] = [];
+    input.addEventListener('input', () => seen.push(input.value));
+    input.addEventListener('keydown', (e) => keys.push(e.key));
+    await typeText(input, 'Austin', () => input.value === 'Aust');
+    expect(seen).toEqual(['A', 'Au', 'Aus', 'Aust']);
+    expect(keys).toEqual(['A', 'u', 's', 't']);
+    // What was in the box before is cleared first, and without a sign from the list the whole word is typed.
+    seen.length = 0;
+    await typeText(input, 'Reno');
+    expect(seen).toEqual(['', 'R', 'Re', 'Ren', 'Reno']);
+  });
+  it('takes the option that is the place, never one that only shares a word', () => {
+    const o = (...t: string[]) => t.map((textContent) => ({ textContent }));
+    expect(pickOption(o('Austin, Minnesota, United States', 'Austin, Texas, United States'), 'Austin, Texas')?.textContent).toBe('Austin, Texas, United States');
+    expect(pickOption(o('San Antonio, Texas, United States', 'Texas City, Texas'), 'Austin, Texas')).toBeUndefined();
+    expect(pickOption(o('New York, NY', 'York, PA'), 'New York')?.textContent).toBe('New York, NY');
+    expect(pickOption(o('Austin'), ' austin ')?.textContent).toBe('Austin');
+    expect(pickOption([], 'Austin, Texas')).toBeUndefined();
   });
 });

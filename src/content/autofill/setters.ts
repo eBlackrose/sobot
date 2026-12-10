@@ -82,6 +82,55 @@ const visible = (el: Element) => {
   return r.width > 0 && r.height > 0;
 };
 
+/**
+ * Type a text into a search box one letter at a time, the way a person does:
+ * key down, the letter, key up, a short pause. Search lists look things up on
+ * these events and many ignore a text that appears all at once. Stops early
+ * when `enough()` says the list already shows what is wanted.
+ */
+export async function typeText(input: HTMLInputElement, text: string, enough: () => boolean = () => false): Promise<void> {
+  input.focus();
+  const set = nativeSetter(input);
+  if (input.value) {
+    set.call(input, '');
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    key(input, 'keydown', ch);
+    set.call(input, text.slice(0, i + 1));
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
+    key(input, 'keyup', ch);
+    await sleep(45 + Math.random() * 50);
+    // From the third letter on, give the list a moment and look: a person stops typing once the answer shows.
+    if (i >= 2 && i < text.length - 1) {
+      await sleep(120);
+      if (enough()) return;
+    }
+  }
+}
+
+const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+/**
+ * The option of a search list that is the wanted text: the same text, else the one sharing the most
+ * words with it. An option that does not even hold the first word (the city, the school) is not a match:
+ * a wrong place is worse than an empty box.
+ */
+export function pickOption<T extends { textContent: string | null }>(opts: T[], want: string): T | undefined {
+  const w = want.trim().toLowerCase();
+  const exact = opts.find((o) => (o.textContent ?? '').trim().toLowerCase() === w);
+  if (exact) return exact;
+  const lead = words(want.split(',')[0]);
+  return bestOverlap(
+    opts.filter((o) => {
+      const have = words(o.textContent ?? '');
+      return lead.length > 0 && lead.every((t) => have.includes(t));
+    }),
+    want,
+  );
+}
+
 /** Options currently shown for an ARIA combobox / react-select. */
 export function openOptions(input: HTMLElement): HTMLElement[] {
   const ids = [input.getAttribute('aria-controls'), input.getAttribute('aria-owns')].filter(Boolean) as string[];
@@ -131,16 +180,16 @@ export async function readComboboxOptions(input: HTMLElement): Promise<string[]>
  */
 export async function setCombobox(input: HTMLInputElement, optionText: string, typeToFilter = false): Promise<boolean> {
   await openCombobox(input);
-  if (typeToFilter) {
-    // Search lists (locations, schools) match on the leading term, not a full address.
-    nativeSetter(input).call(input, optionText.split(',')[0].trim());
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    for (let i = 0; i < 12 && !openOptions(input).length; i++) await sleep(250);
-    await sleep(300);
-  }
+  const shown = () => openOptions(input).filter((o) => !/^(no (options|results|matches)|loading|searching|start typing|type to search)/i.test(o.textContent?.trim() ?? ''));
   const want = optionText.trim().toLowerCase();
-  const opts = openOptions(input).filter((o) => !/^(no (options|results)|loading)/i.test(o.textContent?.trim() ?? ''));
-  const hit = opts.find((o) => o.textContent?.trim().toLowerCase() === want) ?? (typeToFilter ? bestOverlap(opts, want) : undefined);
+  if (typeToFilter) {
+    // Search lists (locations, schools) match on the leading term, not a full address. Typed letter by letter until the list shows it.
+    await typeText(input, optionText.split(',')[0].trim(), () => !!pickOption(shown(), optionText));
+    for (let i = 0; i < 16 && !pickOption(shown(), optionText); i++) await sleep(250);
+    await sleep(200);
+  }
+  const opts = shown();
+  const hit = typeToFilter ? pickOption(opts, optionText) : opts.find((o) => o.textContent?.trim().toLowerCase() === want);
   if (!hit) {
     await closeCombobox(input);
     return false;
@@ -170,19 +219,11 @@ export function bestOverlap<T extends { textContent: string | null }>(opts: T[],
 export async function setLeverLocation(input: HTMLInputElement, value: string): Promise<boolean> {
   const box = input.parentElement;
   if (!box?.querySelector('.dropdown-container')) return false;
-  input.focus();
-  const term = value.split(',')[0].trim();
-  nativeSetter(input).call(input, term);
-  // The suggestion lookup is wired to key events, so send those around the input event.
-  key(input, 'keydown', term.slice(-1));
-  input.dispatchEvent(new InputEvent('input', { bubbles: true, data: term, inputType: 'insertText' }));
-  key(input, 'keyup', term.slice(-1));
-  let opts: HTMLElement[] = [];
-  for (let i = 0; i < 20 && !opts.length; i++) {
-    await sleep(250);
-    opts = [...box.querySelectorAll<HTMLElement>('.dropdown-location')];
-  }
-  const hit = bestOverlap(opts, value);
+  const list = () => [...box.querySelectorAll<HTMLElement>('.dropdown-location')];
+  // The suggestion lookup is wired to key events: typed letter by letter until the list shows the place.
+  await typeText(input, value.split(',')[0].trim(), () => !!pickOption(list(), value));
+  for (let i = 0; i < 20 && !pickOption(list(), value); i++) await sleep(250);
+  const hit = pickOption(list(), value);
   if (!hit) return false;
   realClick(hit);
   await sleep(200);

@@ -123,7 +123,7 @@ const refreshCard = () =>
  * Scan, plan and fill. Every question on the page is read and answered first and shown in the sidebar;
  * only then is the form filled, one question at a time. Runs again for questions revealed by earlier answers.
  */
-async function run() {
+async function runOnce() {
   panel.setStatus('Reading the form…');
   let resumeCache: ResumeFile | null | undefined;
   const resume = async () => (resumeCache === undefined ? (resumeCache = await send<ResumeFile | null>({ type: 'page.resume' })) : resumeCache);
@@ -170,6 +170,13 @@ async function run() {
   publishSummary();
   return decide();
 }
+
+/**
+ * One fill at a time. A second request while one is under way (the queue and the Fill button, or two presses)
+ * joins the first: two runs side by side would list and fill every question twice.
+ */
+let running: Promise<void> | undefined;
+const run = (): Promise<void> => (running ??= runOnce().finally(() => (running = undefined)));
 
 /** Status-only summary on the root element, read by the end-to-end test. */
 function publishSummary() {
