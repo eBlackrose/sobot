@@ -169,7 +169,8 @@ await ap.close();
   await dash.waitForSelector('tbody tr');
   await dash.click('.views [data-view="other"]');
   await dash.waitForSelector('td.co .tag.bad');
-  check('the agency is listed under "Filtered out" with an Agency tag', /Staff Co\s*Agency/.test(await dash.innerText('tbody')));
+  const agencyTags = await dash.locator('tbody tr', { hasText: 'Staff Co' }).locator('td.co .tag.bad').allInnerTexts();
+  check('the agency is listed under "Filtered out" with an Agency tag', agencyTags.some((t) => t.trim() === 'Agency'), agencyTags);
   if (process.argv[2]) await dash.screenshot({ path: `${process.argv[2]}-agency.png` });
   for (const p of spare) if (!p.isClosed()) await p.close();
 }

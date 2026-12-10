@@ -493,7 +493,7 @@ check(`7.12 once it is due the one-minute timer opens the search by itself in th
 const tableRow = async (id) => (await page.locator(`#source-table tr[data-source-row="${id}"]`).innerText().catch(() => '')).replace(/\s+/g, ' ');
 const t7ok = await until(async () => /dated cards/.test(await tableRow('builtin')), 25_000);
 const tb = { boards: await tableRow('boards'), remoteok: await tableRow('remoteok'), hn: await tableRow('hn'), builtin: await tableRow('builtin'), indeed: await tableRow('indeed') };
-check('7.14 the Sources table lists company boards first, then every job site that is on or ever showed something, with how late each is', t7ok && /^Company job boards Asked directly/.test(tb.boards) && /Remote OK Its public feed \(switched off\).*5 new job cards/.test(tb.remoteok) && /Hacker News.*Its public feed, every 10 min/.test(tb.hn) && /Built In Pages you open, and your saved searches by itself .*About (1 hour|\d+ minutes) after posting \(6 dated cards\)/.test(tb.builtin) && tb.indeed === '', tb);
+check('7.14 the Sources table lists company boards first, then every job site that is on or ever showed something, with how late each is', t7ok && /^Company job boards Asked directly/.test(tb.boards) && /Remote OK Public feed \(switched off\).*5 new job cards/.test(tb.remoteok) && /Hacker News.*Public feed, every 10 minutes/.test(tb.hn) && /Built In Pages you open, and your saved searches by itself .*About (1 hour|\d+ minutes) after posting \(6 dated cards\)/.test(tb.builtin) && tb.indeed === '', tb);
 // Off again: the reader and with it the patrol.
 await page.click('[data-reader-switch="builtin"]');
 await until(async () => (await registered()).length === 0);

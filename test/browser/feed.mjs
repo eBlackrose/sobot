@@ -1,7 +1,7 @@
 // The job feed in the built extension, against stand-in company boards. Nothing leaves the machine: every board host,
 // the public list of boards and the AI are answered here, and any other address the extension asks for is refused and fails the run.
 // Time is driven, not waited for: rounds are started with "feed.tick", and a board is made due by moving its time back in storage.
-// No form is filled or submitted and no email is sent. Optional argument: a folder for a screenshot of the Companies page.
+// No form is filled or submitted and no email is sent. Optional argument: a folder for screenshots of the Jobs and Companies pages.
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
@@ -511,9 +511,9 @@ n = asked.length;
 await tick();
 check('8.2 in the next round no request at all goes to that site', !since(n).some((a) => a.host === 'api.ashbyhq.com'), paths(n));
 await goTab('watchlist');
-await page.waitForSelector('#feed-sites li[data-site="ashby"]');
-const ashbyLine = await page.innerText('#feed-sites li[data-site="ashby"]');
-check('8.3 the Companies page says the site is paused, until when and why', /^Ashby: paused until \d\d:\d\d/.test(ashbyLine) && /too many requests/i.test(ashbyLine), ashbyLine);
+await page.waitForSelector('#feed-paused li[data-site="ashby"]');
+const ashbyLine = await page.innerText('#feed-paused li[data-site="ashby"]');
+check('8.3 the Companies page says the site is paused, until when and why, without opening anything', /^Ashby: paused until \d\d:\d\d/.test(ashbyLine) && /too many requests/i.test(ashbyLine), ashbyLine);
 await arm();
 const notesBefore = notes.length;
 n = asked.length;
@@ -909,6 +909,7 @@ say('20. Workday: the newest postings of a company\'s own job site, and a form t
   // The filter beside the search: one way of applying at a time.
   const shownRows = async () => ({ all: await page.locator('tr[data-job]').count(), self: await page.locator('tr[data-job]:has([data-way="self"])').count() });
   const before = await shownRows();
+  if (out) await page.screenshot({ path: path.join(out, 'feed-jobs.png') });
   await page.selectOption('select[aria-label="How you apply"]', 'self');
   const onlySelf = await shownRows();
   await page.selectOption('select[aria-label="How you apply"]', 'auto');
@@ -996,7 +997,8 @@ const feedText = await page.innerText('#feed');
 const status15 = (await call({ type: 'feed.status' })).data;
 const tiles = await page.locator('#feed .facts').first().innerText();
 check('15.1 the Job boards card shows how many boards are read and today\'s counts', /Sobot reads \d+ company boards/.test(feedText) && /New postings/i.test(tiles) && new RegExp(`Kept as jobs\\s+${status15.run.kept}`, 'i').test(tiles) && new RegExp(`New postings\\s+${status15.run.fresh}`, 'i').test(tiles), tiles.replace(/\s+/g, ' '));
-check('15.2 it shows the paused site', /Workable: paused until/.test(await page.innerText('#feed-sites li[data-site="workable"]')) );
+await page.click('#feed-sites-box summary');
+check('15.2 it shows the paused site at once, and every system behind its summary', /Workable: paused until/.test(await page.innerText('#feed-paused li[data-site="workable"]')) && /job systems fine, \d+ paused/.test(await page.innerText('#feed-sites-box summary')) && /Greenhouse: fine/.test(await page.innerText('#feed-sites li[data-site="greenhouse"]')));
 const prob = page.locator('#feed-problems li[data-board="workable:smallco"]');
 check('15.3 a board with a problem, with what happened and its Try again button', /does not exist any more/.test(await prob.innerText()) && (await prob.locator('button', { hasText: 'Try again' }).count()) === 1, await prob.innerText());
 n = asked.length;

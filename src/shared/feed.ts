@@ -419,6 +419,12 @@ export function retryAfterMs(header: string | null | undefined, now: number): nu
 }
 
 /**
+ * Is a board's trouble worth a line on the Companies page? Yes for a company the person follows or one Sobot learned from a job link.
+ * Not for one of the tens of thousands in the public list: many of those closed or moved, and Sobot drops them by itself.
+ */
+export const problemShown = (b: Pick<Board, 'origin' | 'pinned'>): boolean => !!b.pinned || b.origin !== 'directory';
+
+/**
  * How many postings a board has at least, as far as the pages read so far tell. Most sites say the number with every page.
  * One that does not (Teamtailor) has at least one more than were read when its last page came full.
  */

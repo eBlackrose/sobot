@@ -55,6 +55,7 @@ import {
   pinRow,
   planLane,
   postingKeys,
+  problemShown,
   readAnswer,
   totalAfter,
   reopenPatch,
@@ -485,7 +486,7 @@ async function listFailed(id: string, o: 'gone' | 'failed', error: string, ctx: 
     return next;
   });
   if (!saved) return;
-  await noteProblem(id);
+  if (problemShown(saved)) await noteProblem(id);
   await noteWatch(saved, ctx, { lastCheckedAt: now, lastError: error });
   if (!wentOff) return;
   // The board is gone, and so is everything it listed.
@@ -709,7 +710,7 @@ async function todoFailed(b: Board, posting: string, error: string, answered: bo
   });
   if (!saved) return;
   if (!dropped) {
-    await noteProblem(b.id);
+    if (problemShown(saved)) await noteProblem(b.id);
     await noteWatch(saved, ctx, { lastCheckedAt: now, lastError: error });
     return;
   }
@@ -1107,7 +1108,8 @@ export async function listBoards(filter: 'problems' | 'pinned' | 'hot' | 'search
   let rows: Board[];
   if (filter === 'problems') {
     const ids = (await stored<string[]>(PROBLEMS)) ?? [];
-    rows = (await boardsById(ids)).filter((b) => b.error || (b.tier === 'off' && b.why === 'gone'));
+    // Boards from the public list noted before this rule are left out too.
+    rows = (await boardsById(ids)).filter((b) => problemShown(b) && (b.error || (b.tier === 'off' && b.why === 'gone')));
     // A board that was repaired without this list hearing of it is taken off it.
     if (rows.length !== ids.length) {
       const still = new Set(rows.map((b) => b.id));

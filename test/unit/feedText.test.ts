@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boardLine, boardOfJob, closedLine, foundLine, hostLine, hostPaused, keptLine, lagLine, lateText, namedLine, newestAt, ownDate, paceLine, postedLine, sentence, sourceRows, span, tallyText, tierLine, type BoardRow } from '../../src/shared/feedText';
+import { ageText, boardLine, boardOfJob, closedLine, foundLine, skipGroups, hostLine, hostPaused, keptLine, lagLine, lateText, namedLine, newestAt, ownDate, paceLine, postedLine, sentence, sourceRows, span, tallyText, tierLine, type BoardRow } from '../../src/shared/feedText';
 import type { HostState, Job, Tier } from '../../src/shared/types';
 
 const MIN = 60_000;
@@ -52,6 +52,35 @@ describe('when a job was posted', () => {
     expect(ownDate(job({ source: 'manual', postedAt: NOW - DAY }))).toBe(true);
     expect(ownDate(job({ source: 'jobright', postedAt: NOW - DAY }))).toBe(false);
     expect(ownDate(job())).toBe(false);
+  });
+});
+
+describe('how old a job is, in a row of the Jobs list', () => {
+  it('says the age from the employer\'s or the site\'s date, and a day for a date without a time', () => {
+    expect(ageText(job({ postedAt: NOW - 53 * MIN, postedKind: 'first' }), NOW)).toBe('53 minutes ago');
+    expect(ageText(job({ postedAt: NOW - 3 * HOUR, postedKind: 'feed', source: 'site' }), NOW)).toBe('3 hours ago');
+    expect(ageText(job({ postedAt: NOW - 2 * HOUR, postedKind: 'day' }), NOW)).toBe('today');
+    expect(ageText(job({ postedAt: NOW - DAY, postedKind: 'day' }), NOW)).toBe('yesterday');
+    expect(ageText(job({ postedAt: NOW - 4 * DAY, postedKind: 'day' }), NOW)).toBe('4 days ago');
+  });
+  it('says when Sobot found a job without a date, and nothing for one that was already open at the first read', () => {
+    expect(ageText(job(), NOW)).toBe('found 3 hours ago');
+    expect(ageText(job({ backlog: true }), NOW)).toBe('');
+    // A date wins over "already open": the age is known then.
+    expect(ageText(job({ backlog: true, postedAt: NOW - 2 * DAY, postedKind: 'created' }), NOW)).toBe('2 days ago');
+  });
+});
+
+describe('"Left out lately", each posting once', () => {
+  it('folds a role listed in many places into its newest line, with how many more were like it', () => {
+    const k = (company: string, title: string, at: number) => ({ company, title, at });
+    const got = skipGroups([k('Provectus', 'AI Engineer', 9), k('Rho', 'Staff Software Engineer', 8), k('Provectus', 'AI Engineer.', 7), k('provectus ', 'AI  engineer', 6), k('Provectus', 'ML Engineer', 5)]);
+    expect(got.map((g) => [g.skip.company, g.skip.title, g.skip.at, g.more])).toEqual([
+      ['Provectus', 'AI Engineer', 9, 2],
+      ['Rho', 'Staff Software Engineer', 8, 0],
+      ['Provectus', 'ML Engineer', 5, 0],
+    ]);
+    expect(skipGroups([])).toEqual([]);
   });
 });
 
@@ -295,15 +324,15 @@ describe('the Sources page: what each source brought and how late it is', () => 
     expect(tallyText({ cards: 12, learned: 1, nudged: 2, kept: 3 })).toBe('12 new job cards, 1 company board learned, 2 boards read early, 3 jobs kept');
   });
   it('measures how late a source is only from three dated cards on', () => {
-    expect(lateText(undefined)).toBe('Not measured yet');
-    expect(lateText({ cards: 9, learned: 0, nudged: 0 })).toBe('Not measured yet');
-    expect(lateText({ cards: 9, learned: 0, nudged: 0, dated: 2, lateMs: 2 * H })).toBe('Not measured yet');
+    expect(lateText(undefined)).toBe('–');
+    expect(lateText({ cards: 9, learned: 0, nudged: 0 })).toBe('–');
+    expect(lateText({ cards: 9, learned: 0, nudged: 0, dated: 2, lateMs: 2 * H })).toBe('–');
     expect(lateText({ cards: 9, learned: 0, nudged: 0, dated: 4, lateMs: 12 * H })).toBe('About 3 hours after posting (4 dated cards)');
     expect(lateText({ cards: 9, learned: 0, nudged: 0, dated: 3, lateMs: 75 * H })).toBe('About 1 day after posting (3 dated cards)');
     expect(lateText({ cards: 9, learned: 0, nudged: 0, dated: 5, lateMs: 60_000 })).toBe('Less than a minute after posting (5 dated cards)');
   });
   it('lists company boards alone while no job site is on or ever showed anything', () => {
-    expect(sourceRows(undefined, none, NOW)).toEqual([{ id: 'boards', name: 'Company job boards', how: 'Asked directly, every few minutes', today: 'Nothing new', all: 'See "All postings"', late: 'Not measured yet' }]);
+    expect(sourceRows(undefined, none, NOW)).toEqual([{ id: 'boards', name: 'Company job boards', how: 'Asked directly, every few minutes', today: 'Nothing new', all: 'See "All postings"', late: '–' }]);
   });
   it('gives the boards their own measured delay and today\'s numbers', () => {
     const run = { at: NOW, tookMs: 0, day, fresh: 40, kept: 3, role: 0, place: 0, abroad: 0, large: 0, old: 0, closed: 0, scored: 0 };
@@ -322,11 +351,11 @@ describe('the Sources page: what each source brought and how late it is', () => 
     const rows = sourceRows({ sources }, { sites: ['hn', 'remotive'], readers: ['builtin', 'linkedin'], patrol: ['builtin', 'indeed'] }, NOW);
     expect(rows.map((r) => r.id)).toEqual(['boards', 'jobright', 'hn', 'remoteok', 'remotive', 'builtin', 'linkedin']);
     const by = Object.fromEntries(rows.map((r) => [r.id, r]));
-    expect(by.jobright).toMatchObject({ name: 'Jobright', today: '6 new job cards, 1 board read early', all: '60 new job cards, 4 company boards learned, 9 boards read early', late: 'Not measured yet' });
-    expect(by.hn).toMatchObject({ how: 'Its public feed, every 10 min', today: 'Nothing new', all: 'Nothing new' });
-    expect(by.remotive.how).toBe('Its public feed, every 6.5 h');
+    expect(by.jobright).toMatchObject({ name: 'Jobright', today: '6 new job cards, 1 board read early', all: '60 new job cards, 4 company boards learned, 9 boards read early', late: '–' });
+    expect(by.hn).toMatchObject({ how: 'Public feed, every 10 minutes', today: 'Nothing new', all: 'Nothing new' });
+    expect(by.remotive.how).toBe('Public feed, every 6.5 hours');
     // Switched off since, and nothing today: what it brought before stays, with its measured delay.
-    expect(by.remoteok).toMatchObject({ how: 'Its public feed (switched off)', today: 'Nothing new', all: '5 new job cards, 1 board read early, 2 jobs kept', late: 'About 1 day after posting (3 dated cards)' });
+    expect(by.remoteok).toMatchObject({ how: 'Public feed (switched off)', today: 'Nothing new', all: '5 new job cards, 1 board read early, 2 jobs kept', late: 'About 1 day after posting (3 dated cards)' });
     expect(by.builtin.how).toBe('Pages you open, and your saved searches by itself');
     expect(by.linkedin.how).toBe('Pages you open');
   });

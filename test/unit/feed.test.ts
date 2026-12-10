@@ -32,6 +32,7 @@ import {
   postingOfJob,
   planLane,
   postingKeys,
+  problemShown,
   readAnswer,
   totalAfter,
   reopenPatch,
@@ -866,6 +867,16 @@ describe('retryAfterMs: how long a site asks Sobot to wait', () => {
   });
   it('gives nothing for no header, zero, a time that has passed, or anything else', () => {
     for (const h of [undefined, null, '', '0', '-5', 'soon', new Date(NOW - MIN).toUTCString()]) expect(retryAfterMs(h, NOW), String(h)).toBeUndefined();
+  });
+});
+
+describe('problemShown: which boards in trouble the Companies page lists', () => {
+  it('lists a company you follow and a board learned from a link, not one of the public list', () => {
+    expect(problemShown({ origin: 'pin', pinned: true })).toBe(true);
+    expect(problemShown({ origin: 'learned' })).toBe(true);
+    expect(problemShown({ origin: 'directory' })).toBe(false);
+    // A list company you follow is yours: its trouble is shown.
+    expect(problemShown({ origin: 'directory', pinned: true })).toBe(true);
   });
 });
 

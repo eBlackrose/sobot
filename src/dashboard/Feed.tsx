@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { PACES, SITE, boardLine, hostLine, hostPaused, keptLine, lagLine, namedLine, paceLine, sentence, tierLine, type BoardRow } from '../shared/feedText';
+import { PACES, SITE, boardLine, hostLine, hostPaused, keptLine, lagLine, namedLine, paceLine, sentence, skipGroups, tierLine, type BoardRow } from '../shared/feedText';
 import { BOARD_SITES } from '../shared/kinds';
 import { send } from '../shared/messages';
 import { getActiveProfileId, getSettings, saveSettings } from '../shared/settings';
@@ -153,13 +153,26 @@ export function FeedCard() {
 
       {status && (
         <>
-          <ul className="plain" id="feed-sites">
-            {SITES.map((a) => (
-              <li key={a} data-site={a} className={paused.includes(a) ? 'warn' : undefined}>
-                {hostLine(a, status.hosts[a], now)}
-              </li>
-            ))}
-          </ul>
+          {/* A paused system is shown at once; the line of every system waits behind one summary. */}
+          {paused.length > 0 && (
+            <ul className="plain" id="feed-paused">
+              {paused.map((a) => (
+                <li key={a} data-site={a} className="warn">
+                  {hostLine(a, status.hosts[a], now)}
+                </li>
+              ))}
+            </ul>
+          )}
+          <details id="feed-sites-box">
+            <summary>{paused.length ? `${SITES.length - paused.length} job systems fine, ${paused.length} paused` : `All ${SITES.length} job systems fine`}</summary>
+            <ul className="plain" id="feed-sites">
+              {SITES.map((a) => (
+                <li key={a} data-site={a} className={paused.includes(a) ? 'warn' : undefined}>
+                  {hostLine(a, status.hosts[a], now)}
+                </li>
+              ))}
+            </ul>
+          </details>
           <p>{lagLine(status.lag)}</p>
           <h4>Today</h4>
           <Tiles
@@ -188,7 +201,8 @@ export function FeedCard() {
 
       {s && (
         <>
-          <h4>How boards are read</h4>
+          <details id="feed-settings">
+          <summary>Reading settings: {PACES.find((p) => p.value === s.feedPace)?.label ?? s.feedPace} pace, {n(s.feedScoresPerDay)} fit scores a day</summary>
           <div className="grid">
             <Field label="Pace" hint={paceLine(s.feedPace)}>
               <Pick value={s.feedPace} choices={PACES} empty={null} onChange={(v) => up({ feedPace: v as FeedPace })} />
@@ -200,6 +214,7 @@ export function FeedCard() {
               <input type="number" min={0} value={s.autoApplyBoardsUnder} onChange={(e) => up({ autoApplyBoardsUnder: whole(e.target.value) })} />
             </Field>
           </div>
+          </details>
           <p className="inline">
             <button data-feed="directory" className={s.feedDirectory ? 'switch on' : 'switch'} role="switch" aria-checked={s.feedDirectory} onClick={() => up({ feedDirectory: !s.feedDirectory })}>
               <i />
@@ -273,9 +288,9 @@ export function FeedCard() {
         ) : (
           <>
             <ul className="plain">
-              {skips.slice(0, allSkips ? undefined : 30).map((k) => (
+              {skipGroups(skips).slice(0, allSkips ? undefined : 30).map(({ skip: k, more }) => (
                 <li key={`${k.url}|${k.at}`}>
-                  <b>{k.company}</b> / {k.title} <span className="muted">{[k.location, ago(k.at)].filter(Boolean).join(' · ')}</span>
+                  <b>{k.company}</b> / {k.title} <span className="muted">{[k.location, more ? `and ${more} more like it` : '', ago(k.at)].filter(Boolean).join(' · ')}</span>
                   <div className="muted">
                     <span className="tag soft">{k.tag}</span> {sentence(k.why)}{' '}
                     {web(k.url) && (
@@ -287,9 +302,9 @@ export function FeedCard() {
                 </li>
               ))}
             </ul>
-            {!allSkips && skips.length > 30 && (
+            {!allSkips && skipGroups(skips).length > 30 && (
               <button className="ghost sm" onClick={() => setAllSkips(true)}>
-                Show all {skips.length}
+                Show all {skipGroups(skips).length}
               </button>
             )}
           </>

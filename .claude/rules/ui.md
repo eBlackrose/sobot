@@ -8,7 +8,7 @@ paths:
 # UI
 
 - Use the colour variables and existing classes in `static/app.css` (`card`, `field`, `pill`, `notice`, `primary`, `ghost`). No inline colours and no UI library.
-- Brand: sobsob.ai smile inside a circle outline (drawn in `scripts/icons.mjs`, `npm run icons`), purple gradient, Plus Jakarta Sans.
+- Brand: sobsob.ai smile inside a circle outline (drawn in `scripts/icons.mjs`, `npm run icons`), purple gradient. Text uses the system font (Segoe UI on Windows): the owner asked for a plain font on 2026-12-09.
 - Call the background through `useAction`, which handles the busy and error states. Show an error once, next to what caused it.
 - A disabled button needs a visible reason. An empty list says what to do first.
 - Jobs page: the list is `Jobs.tsx`, the panel beside it is `JobPanel.tsx`. Which list a job is in, and whether its company is a startup, is decided in `src/shared/startup.ts`, not in the page.

@@ -2,8 +2,7 @@ import { siteFeedName } from '../shared/sites';
 import { useEffect, useMemo, useState } from 'react';
 import { patchJob } from '../shared/db';
 import { ledgerOf } from '../shared/ledger';
-import { boardSites, closedLine, foundLine, newestAt, ownDate, postedLine } from '../shared/feedText';
-import { formatMoney } from '../shared/salary';
+import { ageText, boardSites, closedLine, newestAt } from '../shared/feedText';
 import { DEFAULT_SETTINGS, getSettings } from '../shared/settings';
 import { VIEWS, VIEW_LABEL, WAY_CHOICE, WAY_TAG, applyWay, companyInfo, jobVerdict, sizeMax, viewOf, whyNotAuto, type View } from '../shared/startup';
 import type { Job, JobStatus, Settings } from '../shared/types';
@@ -16,7 +15,6 @@ export { label } from './JobPanel';
 type SortKey = 'company' | 'fit' | 'size' | 'founded' | 'updated' | 'newest';
 const COLUMN = { company: 'Company', fit: 'Fit', size: 'People', founded: 'Founded', updated: 'Updated' } as const;
 const SOURCE = { jobright: 'Jobright', watchlist: 'Companies list', board: 'Company board', manual: 'Added by hand', site: 'Job site' } as const;
-const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
 
 export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
@@ -130,6 +128,11 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
     </th>
   );
   const filtered = !!(q.trim() || minFit || source || way);
+  // Company facts are known for few jobs: a column shows only when one of the rows in view has something in it.
+  const hasSize = rows.some((it) => it.info.size);
+  const hasFounded = rows.some((it) => it.info.founded);
+  const hasStage = rows.some((it) => it.info.stage);
+  const cols = 6 + Number(hasSize) + Number(hasFounded) + Number(hasStage);
   const now = Date.now();
 
   return (
@@ -225,12 +228,11 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
               <th className="ck">
                 <input type="checkbox" aria-label="Select all shown" checked={rows.length > 0 && picked.length === rows.length} onChange={() => setChecked(picked.length === rows.length ? new Set() : new Set(rows.map((it) => it.j.id)))} />
               </th>
-              {head('company', 'Company')}
-              <th className="hs">Role</th>
+              <th>Job</th>
               {head('fit', 'Fit', 'n')}
-              {head('size', 'People', 'n')}
-              {head('founded', 'Founded', 'n')}
-              <th className="hs">Stage</th>
+              {hasSize && head('size', 'People', 'n')}
+              {hasFounded && head('founded', 'Founded', 'n')}
+              {hasStage && <th className="hs">Stage</th>}
               <th>Status</th>
               {head('updated', 'Updated', 'n hs')}
               <th className="hs"></th>
@@ -249,7 +251,7 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
                   </td>
                   <td className="co">
                     <Logo j={j} />
-                    <b>{j.company}</b>
+                    <b className="role">{j.title}</b>
                     {verdict.tag && j.status === 'new' && (
                       <span className="tag bad" title={verdict.why}>
                         {verdict.tag}
@@ -265,24 +267,28 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
                         {WAY_TAG[way].label}
                       </span>
                     )}
-                    <div className="role-in">{j.title}</div>
-                    <div className="muted src">{[j.source === 'site' && j.via ? `via ${siteFeedName(j.via)}` : SOURCE[j.source], j.appliedVia && j.appliedVia !== j.source && `applied via ${j.appliedVia}`, n > 0 && `${n} interview${n > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}</div>
-                  </td>
-                  <td className="hs">
-                    {j.title}
-                    <div className="muted">{[j.location, lower(postedLine(j, now)), !ownDate(j) && lower(foundLine(j, now)), j.salary, j.analysis?.salaryAsk ? `ask ${formatMoney(j.analysis.salaryAsk)}` : '', j.resume ? 'resume ready' : ''].filter(Boolean).join(' · ')}</div>
-                    {j.status === 'new' && verdict.kind !== 'no' && whyNotAuto(j, verdict, limits, Date.now(), led) && <div className="muted">Not auto-applied: {whyNotAuto(j, verdict, limits, Date.now(), led)}</div>}
+                    <div className="meta">
+                      <span className="who">{j.company}</span>
+                      {[j.location, ageText(j, now), j.salary, j.resume ? 'resume ready' : '', n > 0 && `${n} interview${n > 1 ? 's' : ''}`].filter(Boolean).map((x) => ` · ${x}`)}
+                      <span className="src">{[j.source === 'site' && j.via ? `via ${siteFeedName(j.via)}` : SOURCE[j.source], j.appliedVia && j.appliedVia !== j.source && `applied via ${j.appliedVia}`].filter(Boolean).map((x) => ` · ${x}`)}</span>
+                    </div>
+                    {/* Only where Sobot could have applied: an "Apply yourself" job says so in its tag already. */}
+                    {j.status === 'new' && way === 'auto' && verdict.kind !== 'no' && whyNotAuto(j, verdict, limits, now, led) && <div className="muted why">Not auto-applied: {whyNotAuto(j, verdict, limits, now, led)}</div>}
                   </td>
                   <td className="n" title={j.scoreReason}>
                     <span className={`fit ${(j.score ?? 0) >= 85 ? 'hi' : (j.score ?? 0) >= 70 ? 'mid' : ''}`}>{j.score ?? '–'}</span>
                   </td>
-                  <td className={tooBig ? 'n over' : 'n'} title={tooBig ? `Over your limit of ${limits.startupMaxSize} people` : undefined}>
-                    {info.size ?? '–'}
-                  </td>
-                  <td className={tooOld ? 'n over' : 'n'} title={tooOld ? `Older than your limit of ${limits.startupMaxAge} years` : undefined}>
-                    {info.founded ?? '–'}
-                  </td>
-                  <td className="hs">{info.stage ?? '–'}</td>
+                  {hasSize && (
+                    <td className={tooBig ? 'n over' : 'n'} title={tooBig ? `Over your limit of ${limits.startupMaxSize} people` : undefined}>
+                      {info.size ?? '–'}
+                    </td>
+                  )}
+                  {hasFounded && (
+                    <td className={tooOld ? 'n over' : 'n'} title={tooOld ? `Older than your limit of ${limits.startupMaxAge} years` : undefined}>
+                      {info.founded ?? '–'}
+                    </td>
+                  )}
+                  {hasStage && <td className="hs">{info.stage ?? '–'}</td>}
                   <td className="n">
                     <span className={`st st-${j.status}`}>{label(j.status)}</span>
                   </td>
@@ -299,7 +305,7 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
             })}
             {!rows.length && (
               <tr className="empty">
-                <td colSpan={10} className="muted">
+                <td colSpan={cols} className="muted">
                   {!items.length
                     ? 'No jobs here yet. Press Import from Jobright at the top, add startups under Companies, or add a job link.'
                     : filtered

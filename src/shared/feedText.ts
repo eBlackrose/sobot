@@ -79,6 +79,19 @@ export function postedLine(j: Dated, now: number): string {
   return `${j.postedKind === 'last' ? 'Published' : 'Posted'} ${ago}`;
 }
 
+/**
+ * How old a job is, in a few words, for a row in the Jobs list: "3 hours ago", "yesterday", or "found 2 hours ago" when there is no date
+ * from the employer or the site. Nothing for a job without a date that was already open when Sobot first read its board: its age is not known.
+ */
+export function ageText(j: Dated & Pick<Job, 'discoveredAt' | 'backlog'>, now: number): string {
+  if (j.postedAt) {
+    if (j.postedKind !== 'day') return `${span(now - j.postedAt)} ago`;
+    const days = Math.floor(now / DAY) - Math.floor(j.postedAt / DAY);
+    return days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${num(days)} days ago`;
+  }
+  return j.backlog ? '' : `found ${span(now - j.discoveredAt)} ago`;
+}
+
 /** How soon Sobot saw the posting, when the employer's date has a time of day and the job was not already open; else when it was found. */
 export function foundLine(j: Dated & Pick<Job, 'discoveredAt' | 'backlog'>, now: number): string {
   if (j.backlog) return 'Already open when Sobot first read this board';
@@ -174,14 +187,17 @@ export function tallyText(t: SourceTally | undefined): string {
 
 /** How late a source is, from the dated cards it showed: how old a job was, on average, when Sobot saw it there. Three cards at least. */
 export function lateText(t: SourceTally | undefined): string {
-  if (!t?.dated || t.dated < 3) return 'Not measured yet';
+  if (!t?.dated || t.dated < 3) return '–';
   return `${about(span((t.lateMs ?? 0) / t.dated))} after posting (${count(t.dated, 'dated card')})`;
 }
 
 /** "About 3 hours", but "Less than a minute". */
 const about = (s: string) => (s.startsWith('less') ? s[0].toUpperCase() + s.slice(1) : `About ${s}`);
-/** "20 min", "1 h", "6.5 h". */
-const everyText = (ms: number) => (ms < 60 * MIN ? `${Math.round(ms / MIN)} min` : `${+(ms / (60 * MIN)).toFixed(1)} h`);
+/** "every 20 minutes", "every hour", "every 6.5 hours". */
+const everyText = (ms: number) => {
+  const h = +(ms / (60 * MIN)).toFixed(1);
+  return ms < 60 * MIN ? `every ${Math.round(ms / MIN)} minutes` : h === 1 ? 'every hour' : `every ${h} hours`;
+};
 
 /** One row of the Sources page. */
 export interface SourceRow {
@@ -211,7 +227,7 @@ export function sourceRows(st: Pick<FeedStatus, 'lag' | 'run' | 'sources'> | und
       how: 'Asked directly, every few minutes',
       today: run?.fresh ? `${count(run.fresh, 'new posting')}, ${count(run.kept, 'job')} kept` : 'Nothing new',
       all: 'See "All postings"',
-      late: lagText ? `${about(lagText)} after posting (${count(st!.lag!.n, 'job')})` : 'Not measured yet',
+      late: lagText ? `${about(lagText)} after posting (${count(st!.lag!.n, 'job')})` : '–',
     },
   ];
   const add = (id: string, name: string, how: string, shown: boolean) => {
@@ -220,7 +236,7 @@ export function sourceRows(st: Pick<FeedStatus, 'lag' | 'run' | 'sources'> | und
     rows.push({ id, name, how, today: tallyText(s && s.day === today ? s.today : undefined), all: tallyText(s?.all), late: lateText(s?.all) });
   };
   add('jobright', 'Jobright', 'Your list there, when you import it or autopilot checks it', false);
-  for (const id of SITE_IDS) add(id, SITES[id].name, on.sites.includes(id) ? `Its public feed, every ${everyText(SITES[id].everyMs)}` : 'Its public feed (switched off)', on.sites.includes(id));
+  for (const id of SITE_IDS) add(id, SITES[id].name, on.sites.includes(id) ? `Public feed, ${everyText(SITES[id].everyMs)}` : 'Public feed (switched off)', on.sites.includes(id));
   for (const id of READER_IDS) {
     const reads = on.readers.includes(id);
     add(id, READERS[id].name, !reads ? 'Pages you open (switched off)' : on.patrol.includes(id) ? 'Pages you open, and your saved searches by itself' : 'Pages you open', reads);
@@ -243,6 +259,21 @@ export function readerLine(name: string, on: boolean, allowed: boolean, st: { at
   if (!st.at) return `Switched on. Open a list of jobs on ${name}: Sobot reads the cards you see.`;
   // The same words as for a feed, about a page the person looked at.
   return siteLine(name, true, { at: st.at }, stat, now).replace(/^Read /, 'Last looked ');
+}
+
+/**
+ * "Left out lately" with each posting once: a company that lists one role in many places (or many times) shows one line,
+ * the newest, with how many more were like it. Newest first, as the ring is.
+ */
+export function skipGroups<T extends { company: string; title: string }>(skips: T[]): { skip: T; more: number }[] {
+  const out = new Map<string, { skip: T; more: number }>();
+  for (const k of skips) {
+    const key = `${k.company.trim().toLowerCase()}|${k.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+    const g = out.get(key);
+    if (g) g.more++;
+    else out.set(key, { skip: k, more: 0 });
+  }
+  return [...out.values()];
 }
 
 /** How many boards are read, and how often. */

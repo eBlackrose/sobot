@@ -12,7 +12,6 @@ async function buildAll() {
   await mkdir(out, { recursive: true });
   for (const f of await readdir(out)) await rm(`${out}/${f}`, { recursive: true, force: true });
   await cp('static', out, { recursive: true });
-  await cp('node_modules/@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2', `${out}/font.woff2`);
   // Reads the text out of an uploaded resume PDF (runs as a worker of the dashboard page).
   await cp('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', `${out}/pdf.worker.mjs`);
 
