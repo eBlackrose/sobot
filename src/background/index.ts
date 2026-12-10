@@ -1,3 +1,4 @@
+import { jobCard } from '../shared/card';
 import { formUrl, jobKeys, looseKey, parseAtsUrl } from '../shared/ats';
 import { boardSites } from '../shared/feedText';
 import { appliedFor, appliedToday, db, deleteProfileData, findJob, jobsOf, logEvent, patchJob, reserveSubmit } from '../shared/db';
@@ -167,6 +168,7 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         ready: !!(aiReady(s) && profile.firstName && profile.email),
         // Also when only the press is on record: the job row may be new (deleted and found again) or back in the queue.
         alreadyApplied: !!job?.appliedAt || !!(job && ledgerOf(await appliedFor(job.profileId)).sent(job)),
+        card: job && jobCard(job, profile, s),
       };
       return ctx;
     }

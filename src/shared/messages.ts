@@ -1,3 +1,4 @@
+import type { JobCard } from './card';
 import type { FieldKind } from './classify';
 import type { JobrightJob } from './jobright';
 import type { ApplyMode, FilledAnswer, Job } from './types';
@@ -34,6 +35,8 @@ export interface PageContext {
   minConfidence: number;
   ready: boolean; // profile + API key present
   alreadyApplied: boolean;
+  /** What the sidebar shows about the job: fit, facts, main technologies. */
+  card?: JobCard;
 }
 
 export interface ResumeFile {

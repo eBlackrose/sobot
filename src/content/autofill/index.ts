@@ -113,7 +113,16 @@ function currentValue(f: Field): string {
   return fresh?.current ?? '';
 }
 
-/** Scan, plan and fill. Runs twice so questions revealed by earlier answers are handled too. */
+/** The job's card can change while the form is filled: the posting is read and scored then. */
+const refreshCard = () =>
+  send<PageContext>({ type: 'page.context', url: location.href })
+    .then((c) => panel.setCard(c.card))
+    .catch(() => {});
+
+/**
+ * Scan, plan and fill. Every question on the page is read and answered first and shown in the sidebar;
+ * only then is the form filled, one question at a time. Runs again for questions revealed by earlier answers.
+ */
 async function run() {
   panel.setStatus('Reading the form…');
   let resumeCache: ResumeFile | null | undefined;
@@ -132,11 +141,18 @@ async function run() {
     const input: FieldIn[] = fields.map(({ id, label, kind, options, required, multi, current }) => ({ id, label, kind, options, required, multi, current }));
     const plans = await send<FieldPlan[]>({ type: 'page.plan', url: location.href, fields: input });
 
-    panel.setStatus('Filling…');
+    const fresh: Row[] = [];
     for (const f of fields) {
       const p = plans.find((x) => x.id === f.id);
-      if (!p) continue;
-      const row: Row = { field: f, plan: p, ok: p.action === 'skip' };
+      if (p) fresh.push({ field: f, plan: p, ok: p.action === 'skip', done: p.action === 'skip' || p.action === 'block' });
+    }
+    rows.push(...fresh);
+    panel.setRows(rows);
+    if (!pass) void refreshCard();
+
+    panel.setStatus('Filling…');
+    for (const row of fresh) {
+      const { field: f, plan: p } = row;
       if (p.action === 'fill' || p.action === 'resume' || p.action === 'textFile') {
         try {
           row.ok = await fillOne(f, p, resume);
@@ -146,7 +162,7 @@ async function run() {
         if (row.ok && p.action === 'fill') filled.set(f.id, p.value);
         await sleep(80 + Math.random() * 120);
       }
-      rows.push(row);
+      row.done = true;
       panel.setRows(rows);
     }
     await sleep(700);
@@ -368,6 +384,8 @@ async function init() {
       void report('applied').then(() => panel.setStatus('Marked as applied', 'ok'));
     },
   });
+  panel.setCard(ctx.card);
+  panel.setFound(fields);
   watchHumanSubmit();
   chrome.runtime.onMessage.addListener((m) => {
     if (m?.type === 'sobot.fill') void run().catch((e) => panel.setStatus(String(e.message ?? e), 'warn'));
