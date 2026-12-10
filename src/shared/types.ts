@@ -538,6 +538,8 @@ export interface Board {
   eu?: boolean;
   domain?: string;
   info?: CompanyInfo;
+  /** Its company is a small, living company in the public list of YC companies: read as often as a board with a fitting job. */
+  startup?: true;
   tier: Tier;
   /** When to read it next. Missing: not read at all. */
   dueAt?: number;

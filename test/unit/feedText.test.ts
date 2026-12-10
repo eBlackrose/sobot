@@ -173,17 +173,17 @@ describe('the state of a site', () => {
 describe('how many boards are read', () => {
   const tiers = (over: Partial<Record<Tier, number>> = {}): Record<Tier, number> => ({ hot: 0, warm: 0, cold: 0, parked: 0, new: 0, off: 0, ...over });
   it('gives each group with how often it is read', () => {
-    expect(tierLine(tiers({ hot: 31, warm: 120, cold: 1063 }))).toBe('Sobot reads 1,214 company boards: 31 about every 5 minutes, 120 every 30 minutes, 1,063 once a day.');
+    expect(tierLine(tiers({ hot: 31, warm: 120, cold: 1063 }))).toBe('Sobot reads 1,214 company boards: 31 about every 2 minutes, 120 every 15 minutes, 1,063 once a day.');
   });
   it('names the boards set aside, not read yet and switched off', () => {
-    expect(tierLine(tiers({ hot: 1, parked: 12, new: 40, off: 3 }))).toBe('Sobot reads 53 company boards: 1 about every 5 minutes, 12 set aside (too many open jobs for a startup, or reposted jobs), 40 waiting for their first read. 3 boards are switched off.');
-    expect(tierLine(tiers({ hot: 1, off: 1 }))).toBe('Sobot reads 1 company board: 1 about every 5 minutes. 1 board is switched off.');
+    expect(tierLine(tiers({ hot: 1, parked: 12, new: 40, off: 3 }))).toBe('Sobot reads 53 company boards: 1 about every 2 minutes, 12 set aside (too many open jobs for a startup, or reposted jobs), 40 waiting for their first read. 3 boards are switched off.');
+    expect(tierLine(tiers({ hot: 1, off: 1 }))).toBe('Sobot reads 1 company board: 1 about every 2 minutes. 1 board is switched off.');
   });
   it('says what to do first when there is no board', () => {
     expect(tierLine(tiers())).toBe('No company board is read yet. Add a company below, or switch on the public list.');
   });
   it('takes a group the background did not count for an empty one', () => {
-    expect(tierLine({ hot: 2, warm: 1 } as Record<Tier, number>)).toBe('Sobot reads 3 company boards: 2 about every 5 minutes, 1 every 30 minutes.');
+    expect(tierLine({ hot: 2, warm: 1 } as Record<Tier, number>)).toBe('Sobot reads 3 company boards: 2 about every 2 minutes, 1 every 15 minutes.');
     expect(tierLine({ off: 4 } as Record<Tier, number>)).toBe('No company board is read yet. Add a company below, or switch on the public list. 4 boards are switched off.');
   });
 });
@@ -209,7 +209,7 @@ describe('what a pace means', () => {
 describe('what is going on with a board', () => {
   const board = (over: Partial<BoardRow> = {}): BoardRow => ({ id: 'greenhouse:acme', ats: 'greenhouse', token: 'acme', name: 'Acme', origin: 'pin', tier: 'hot', fails: 0, readAt: NOW - 9 * DAY, okAt: NOW - 3 * MIN, open: 12, dueAt: NOW + 2 * MIN, ...over });
   it('says how often a healthy board is read', () => {
-    expect(boardLine(board(), NOW)).toBe('Read about every 5 minutes. 12 open jobs. Last read 3 minutes ago.');
+    expect(boardLine(board(), NOW)).toBe('Read about every 2 minutes. 12 open jobs. Last read 3 minutes ago.');
     expect(boardLine(board({ tier: 'cold', open: 1, okAt: NOW - 5 * HOUR }), NOW)).toBe('Read once a day. 1 open job. Last read 5 hours ago.');
     expect(boardLine(board({ tier: 'new', okAt: undefined, readAt: undefined, open: undefined, dueAt: NOW }), NOW)).toBe('Waiting for its first read.');
   });

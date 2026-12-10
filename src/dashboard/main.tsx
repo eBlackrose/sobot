@@ -10,6 +10,7 @@ import { PostingsTab } from './Postings';
 import { AnswersTab, LogTab, SettingsTab, WatchTab } from './Setup';
 import { SourcesTab } from './Sources';
 import { ensureFreshBackground, reloadExtension } from './freshBuild';
+import { applyTheme, getTheme, setTheme } from './theme';
 import { useAction, useData, useProfiles, useQueue, when, type Data, type QueueInfo } from './hooks';
 
 const TABS = ['overview', 'jobs', 'interviews', 'history', 'outreach', 'contacts', 'watchlist', 'sources', 'postings', 'answers', 'profile', 'profiles', 'settings', 'log'] as const;
@@ -234,6 +235,7 @@ function Overview({ data, reload, go, q }: { data: Data; reload: () => void; go:
 }
 
 function App() {
+  const [theme, setThemeNow] = useState(getTheme);
   const [tab, setTab] = useState<Tab>(() => {
     const h = location.hash.slice(1) as Tab;
     return TABS.includes(h) ? h : 'overview';
@@ -287,6 +289,9 @@ function App() {
             ))}
           </div>
         ))}
+        <button className="theme" onClick={() => { setTheme(theme === 'dark' ? 'light' : 'dark'); setThemeNow(getTheme()); }} title="Switch between the dark and the light look">
+          <span>{theme === 'dark' ? 'Light look' : 'Dark look'}</span>
+        </button>
       </nav>
       <main key={activeId}>
         <TopBar title={current.label} about={current.about} q={q} data={data} reload={reload} />
@@ -317,4 +322,5 @@ function App() {
   );
 }
 
+applyTheme();
 createRoot(document.getElementById('root')!).render(<App />);

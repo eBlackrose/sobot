@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { countPostings, postingsPage } from '../shared/db';
 import { seenFits } from '../shared/feed';
 import { DEFAULT_SETTINGS, getSettings, scopedId } from '../shared/settings';
-import { titleMisfit } from '../shared/target';
+import { agencyReason } from '../shared/startup';
+import { abroadPlace, titleMisfit } from '../shared/target';
 import type { Seen, Settings } from '../shared/types';
 import { ago, useAction, type Data } from './hooks';
 
@@ -14,7 +15,9 @@ const n = (v: number) => v.toLocaleString('en-US');
 /** Where a posting stands for the person looking at the page. */
 function standing(r: Seen, isJob: boolean, rules: Settings): { text: string; fits: boolean } {
   if (isJob) return { text: 'In your Jobs', fits: true };
+  if (agencyReason({ company: r.company })) return { text: 'Left out: a staffing agency', fits: false };
   if (titleMisfit(r.title, rules)) return { text: 'Left out: another kind of role', fits: false };
+  if (abroadPlace(r.location, rules.country)) return { text: 'Left out: for people in another country', fits: false };
   if (!seenFits(r, [rules])) return { text: 'Left out: not remote, or tied to an office', fits: false };
   return { text: 'Title and place fit', fits: true };
 }
@@ -29,7 +32,8 @@ export function PostingsTab({ data, profileId }: { data: Data; profileId: string
   const [used, setUsed] = useState<number>();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(true);
-  const [fit, setFit] = useState(false);
+  // Only what passes the filters, until the person asks for the rest: the other postings are for another country, another role or an office.
+  const [fit, setFit] = useState(true);
   const [loading, setLoading] = useState(false);
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const { busy, error, run } = useAction();
@@ -50,7 +54,7 @@ export function PostingsTab({ data, profileId }: { data: Data; profileId: string
       const me = ++turn.current;
       setLoading(true);
       const text = q.trim().toLowerCase();
-      const keep = (r: Seen) => (!open || r.closedAt === undefined) && (!fit || seenFits(r, [rules])) && (!text || `${r.company} ${r.title} ${r.location ?? ''}`.toLowerCase().includes(text));
+      const keep = (r: Seen) => (!open || r.closedAt === undefined) && (!fit || (seenFits(r, [rules]) && !agencyReason({ company: r.company }))) && (!text || `${r.company} ${r.title} ${r.location ?? ''}`.toLowerCase().includes(text));
       const page = await postingsPage(from, PAGE, keep);
       if (me !== turn.current) return;
       setRows((cur) => (from ? [...cur, ...page.rows] : page.rows));
@@ -77,7 +81,7 @@ export function PostingsTab({ data, profileId }: { data: Data; profileId: string
   return (
     <section>
       <p className="muted">
-        Every posting Sobot read on a company job board, whether or not it became one of your jobs. Your filters decide which ones go to Jobs; here you see the rest too, and can save one by hand.
+        Every posting Sobot read on a company job board, whether or not it became one of your jobs. Your filters decide which ones go to Jobs. This page shows the ones whose title and place fit; switch off "Fits my filters" to see the rest too (other countries, other roles, offices, staffing agencies).
         {total !== undefined && ` ${n(total)} postings are kept`}
         {used !== undefined && total !== undefined && `, and Sobot uses about ${n(Math.round(used / 1_048_576))} MB of this computer's storage in all`}
         {total !== undefined && '.'}
@@ -87,7 +91,7 @@ export function PostingsTab({ data, profileId }: { data: Data; profileId: string
         <button className={open ? 'chip on' : 'chip'} onClick={() => setOpen(!open)} title="Leave out postings the company took down">
           Open only
         </button>
-        <button className={fit ? 'chip on' : 'chip'} onClick={() => setFit(!fit)} title="Only postings whose title and place pass your filters">
+        <button className={fit ? 'chip on' : 'chip'} onClick={() => setFit(!fit)} title="Only postings whose title and place pass your filters: remote, open to people in your country, your kind of role, not a staffing agency">
           Fits my filters
         </button>
       </div>

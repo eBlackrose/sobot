@@ -23,7 +23,7 @@ export const FEED = {
   /** Time between two requests to one site. Polite starting numbers, not limits the sites publish. */
   gapMs: { gentle: perSite((b) => b.gapMs.gentle), normal: perSite((b) => b.gapMs.normal), fast: perSite((b) => b.gapMs.fast) } as Record<FeedPace, Record<BoardAts, number>>,
   /** How often a board of each group is read. */
-  every: { hot: 5 * MIN, warm: 30 * MIN, cold: DAY, parked: 14 * DAY } as Record<'hot' | 'warm' | 'cold' | 'parked', number>,
+  every: { hot: 2 * MIN, warm: 15 * MIN, cold: DAY, parked: 14 * DAY } as Record<'hot' | 'warm' | 'cold' | 'parked', number>,
   /** One board is never read more often than this. */
   minEvery: perSite((b) => b.minEvery),
   hotDays: 14,
@@ -124,7 +124,7 @@ export function diffPartial(b: Pick<Board, 'ids' | 'gone1'>, listed: string[], c
  * `why` is always in the answer (undefined when the board is neither off nor parked), so spreading it over a board clears an old reason.
  */
 export function tierOf(
-  b: Pick<Board, 'pinned' | 'why' | 'readAt' | 'matchAt' | 'fit' | 'open'>,
+  b: Pick<Board, 'pinned' | 'why' | 'readAt' | 'matchAt' | 'fit' | 'open' | 'startup'>,
   f: { now: number; maxOpen: number; reposter?: boolean },
 ): { tier: Tier; why?: Board['why'] } {
   if (b.why === 'gone' || b.why === 'stopped') return { tier: 'off', why: b.why };
@@ -134,7 +134,8 @@ export function tierOf(
   if ((b.open ?? 0) > f.maxOpen) return { tier: 'parked', why: 'large' };
   const sinceMatch = b.matchAt === undefined ? Infinity : f.now - b.matchAt;
   if (sinceMatch <= FEED.hotDays * DAY) return { tier: 'hot', why: undefined };
-  if ((b.fit ?? 0) > 0 || sinceMatch <= FEED.warmDays * DAY) return { tier: 'warm', why: undefined };
+  // A known startup is read often even before it lists a job that fits: its next posting is the one to be early for.
+  if ((b.fit ?? 0) > 0 || sinceMatch <= FEED.warmDays * DAY || b.startup) return { tier: 'warm', why: undefined };
   return { tier: 'cold', why: undefined };
 }
 

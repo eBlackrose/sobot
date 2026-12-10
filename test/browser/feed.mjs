@@ -498,7 +498,7 @@ for (const mode of ['500', 'broken']) {
   await tick();
   const b = await boardRow('greenhouse:acme');
   const j = jobsWith(await rows('jobs'), 'greenhouse:acme:201')[0];
-  check(`7.${mode === '500' ? 1 : 2} an answer of ${mode === '500' ? 'error 500' : '{}'}: nothing closes, the lists stay, the board is tried again later`, j.status === 'new' && !j.closedAt && JSON.stringify(b.gone1) === JSON.stringify(gone1) && gone1.includes('201') && b.fails === (mode === '500' ? 1 : 2) && b.dueAt > t + 4 * MIN && !!b.error, { status: j.status, gone1: b.gone1, fails: b.fails, dueIn: b.dueAt - t, error: b.error });
+  check(`7.${mode === '500' ? 1 : 2} an answer of ${mode === '500' ? 'error 500' : '{}'}: nothing closes, the lists stay, the board is tried again later`, j.status === 'new' && !j.closedAt && JSON.stringify(b.gone1) === JSON.stringify(gone1) && gone1.includes('201') && b.fails === (mode === '500' ? 1 : 2) && b.dueAt > t + 3 * MIN && !!b.error, { status: j.status, gone1: b.gone1, fails: b.fails, dueIn: b.dueAt - t, error: b.error });
 }
 board.acmeMode = 'ok';
 board.acme = [201, 202, 203];
@@ -731,11 +731,17 @@ say('17. every posting is kept, and a change of filters checks them again');
 
   await goTab('postings');
   await page.waitForSelector('table[data-postings] tbody tr');
+  // The page opens on the postings that pass the filters; the rest (another country, another role, an office) come with the chip switched off.
+  const fitting = await page.locator('table[data-postings] tbody tr').count();
+  const leftOut = await page.locator('table[data-postings] tbody tr', { hasText: 'Left out' }).count();
+  await page.click('button.chip:text("Fits my filters")');
+  await page.waitForTimeout(1200);
   const shown = await page.locator('table[data-postings] tbody tr').count();
   const open = seen.filter((x) => x.closedAt === undefined).length;
   await page.fill('input[type="search"]', 'account exec');
   await page.waitForFunction(() => document.querySelectorAll('table[data-postings] tbody tr').length === 1, null, { timeout: 8000 }).catch(() => {});
   const found = await page.locator('table[data-postings] tbody').innerText();
+  check('17.8a the All postings page opens on the postings that pass the filters, and shows the others on request', fitting >= 1 && fitting < shown && leftOut === 0, { fitting, shown, leftOut });
   check('17.8 the All postings page lists the open postings newest first, and search finds one by its title', shown === Math.min(open, 100) && /Acme/.test(found) && /Account Executive/.test(found) && /In your Jobs/.test(found) && (await page.locator('table[data-postings] tbody tr').count()) === 1, { shown, open, found: found.replace(/\s+/g, ' ').slice(0, 120) });
   await page.fill('input[type="search"]', 'small co');
   await page.waitForTimeout(1200);

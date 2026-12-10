@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { parseAtsUrl } from '../shared/ats';
 import { isBoardSite } from '../shared/kinds';
 import { send } from '../shared/messages';
+import { applyTheme } from '../dashboard/theme';
 import { getActiveProfileId, listProfiles } from '../shared/settings';
 
 interface Status {
@@ -86,4 +87,5 @@ function Popup() {
   );
 }
 
+applyTheme();
 createRoot(document.getElementById('root')!).render(<Popup />);

@@ -1,6 +1,8 @@
-import { db } from '../shared/db';
+import { companyKey } from '../shared/ats';
+import { boardsNamed, changeBoard, db } from '../shared/db';
+import { nextDue } from '../shared/feed';
 import { logoPage, pageLogo } from '../shared/logo';
-import { YC, ycPatch, ycRows, type YcRows } from '../shared/yc';
+import { YC, ycPatch, ycRows, ycStartup, type YcRows } from '../shared/yc';
 import type { Job } from '../shared/types';
 
 /**
@@ -49,7 +51,29 @@ async function refreshYc(now: number): Promise<boolean> {
   // A page that is not the list must not wipe the copy Sobot has.
   if (count < 100) return false;
   await local().set({ [ROWS]: rows, [STATE]: { at: now, triedAt: now, etag: res.headers.get('etag') ?? undefined, count } });
+  await markStartups(rows, now);
   return true;
+}
+
+/**
+ * Tell the feed which boards belong to listed startups, so they are read as often as a board with a fitting job.
+ * A board is found by the company's name, as a job site's card finds it; a name that fits several boards marks none.
+ */
+async function markStartups(rows: YcRows, now: number): Promise<void> {
+  for (const row of Object.values(rows)) {
+    if (!ycStartup(row)) continue;
+    const key = companyKey(row.name);
+    if (key.length < 4) continue;
+    const found = await boardsNamed(key, 3);
+    if (found.length !== 1 || found[0].startup) continue;
+    await changeBoard(found[0].id, (b) => {
+      if (!b || b.startup) return undefined;
+      const next = { ...b, startup: true as const };
+      // A board that waited a day between reads comes round within the quarter of an hour.
+      if (b.tier === 'cold') return { ...next, tier: 'warm' as const, dueAt: Math.min(b.dueAt ?? Infinity, nextDue({ ats: b.ats, tier: 'warm', fails: b.fails }, now) ?? now) };
+      return next;
+    });
+  }
 }
 
 /**

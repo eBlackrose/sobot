@@ -29,6 +29,10 @@ export interface YcRow {
 
 export type YcRows = Record<string, YcRow>;
 
+/** A listed company that is still a startup: private, and not grown past this many people. */
+export const YC_SMALL = 200;
+export const ycStartup = (r: YcRow | undefined): boolean => !!r && !r.status && (r.size ?? 0) <= YC_SMALL;
+
 const host = (v: unknown): string | undefined => {
   try {
     const h = new URL(String(v ?? '')).hostname.toLowerCase().replace(/^www\./, '');

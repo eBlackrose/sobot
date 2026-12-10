@@ -67,7 +67,7 @@ Phases 0 to 4 of the plan are built.
 | Reading SmartRecruiters, Recruitee, Gem and Workday | Built. SmartRecruiters in pages of 100 (whole up to 500 postings, else the newest 100); Workday the newest 20 of a company's job site, for followed and linked companies only; Recruitee and Gem the whole list at once |
 | One table of job systems (`src/shared/kinds.ts`) | Built. The manifest, the test stand-ins and every list in the code are checked against it |
 | "Apply yourself" and "You press Submit" | Built. Sobot submits only on Greenhouse, Lever, Ashby and Workable; it fills SmartRecruiters, Rippling and BambooHR forms and leaves Submit to you; everything else is marked for you to apply on the site |
-| How often | Followed and recently matching boards every 5 minutes, boards with a possible fit every 30, the rest daily, large boards every 14 days |
+| How often | Followed and recently matching boards every 2 minutes, boards with a possible fit and known startups every 15, the rest daily, large boards every 14 days |
 | First read is a baseline; closed after two misses | Built |
 | Pauses after a refusal; no form opened on a paused site | Built. A bot check pauses the site 6 hours and is never worked around |
 | One row per posting across Jobright, boards and pasted links | Built |

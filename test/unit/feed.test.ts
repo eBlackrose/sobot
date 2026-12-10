@@ -187,6 +187,14 @@ describe('tierOf: how often a board is read', () => {
   const f = { now: NOW, maxOpen: 50 };
   const read = { readAt: NOW - 30 * DAY };
 
+  it('reads a known startup often even before it lists a fitting job, but never a large or stopped board', () => {
+    expect(tierOf({ ...read }, f).tier).toBe('cold');
+    expect(tierOf({ ...read, startup: true }, f).tier).toBe('warm');
+    expect(tierOf({ ...read, startup: true, open: 80 }, f)).toEqual({ tier: 'parked', why: 'large' });
+    expect(tierOf({ ...read, startup: true, why: 'stopped' }, f).tier).toBe('off');
+    expect(tierOf({ startup: true }, f).tier).toBe('new');
+  });
+
   it('leaves a board off that is gone or that the person stopped', () => {
     expect(tierOf({ ...read, why: 'gone' }, f)).toEqual({ tier: 'off', why: 'gone' });
     expect(tierOf({ ...read, why: 'stopped' }, f)).toEqual({ tier: 'off', why: 'stopped' });
@@ -246,8 +254,8 @@ describe('nextDue: when a board is read next', () => {
   const due = (p: Partial<Board>, rand = mid) => (nextDue(board(p), NOW, rand) as number) - NOW;
 
   it('uses the interval of the group', () => {
-    expect(due({ tier: 'hot' })).toBe(5 * MIN);
-    expect(due({ tier: 'warm' })).toBe(30 * MIN);
+    expect(due({ tier: 'hot' })).toBe(2 * MIN);
+    expect(due({ tier: 'warm' })).toBe(15 * MIN);
     expect(due({ tier: 'cold' })).toBe(DAY);
     expect(due({ tier: 'parked' })).toBe(14 * DAY);
   });
@@ -259,24 +267,24 @@ describe('nextDue: when a board is read next', () => {
   it('reads a count of failures that makes no sense as none', () => {
     for (const fails of [undefined, NaN, -1] as number[]) {
       expect(nextDue(board({ tier: 'new', fails }), NOW, mid)).toBe(NOW);
-      expect(due({ tier: 'hot', fails })).toBe(5 * MIN);
+      expect(due({ tier: 'hot', fails })).toBe(2 * MIN);
     }
   });
   it('moves the interval 10 percent either way, and no more', () => {
-    expect(due({ tier: 'warm' }, () => 0)).toBe(27 * MIN);
-    expect(due({ tier: 'warm' }, () => 1)).toBe(33 * MIN);
+    expect(due({ tier: 'warm' }, () => 0)).toBe(13.5 * MIN);
+    expect(due({ tier: 'warm' }, () => 1)).toBe(16.5 * MIN);
     for (let i = 0; i < 200; i++) {
       const d = (nextDue(board({ tier: 'warm' }), NOW) as number) - NOW;
-      expect(d).toBeGreaterThanOrEqual(27 * MIN);
-      expect(d).toBeLessThanOrEqual(33 * MIN);
+      expect(d).toBeGreaterThanOrEqual(13.5 * MIN);
+      expect(d).toBeLessThanOrEqual(16.5 * MIN);
     }
   });
   it('doubles the wait for each failed read in a row, up to a day', () => {
-    expect(due({ tier: 'hot', fails: 1 })).toBe(10 * MIN);
-    expect(due({ tier: 'hot', fails: 2 })).toBe(20 * MIN);
-    expect(due({ tier: 'hot', fails: 3 })).toBe(40 * MIN);
-    expect(due({ tier: 'warm', fails: 2 })).toBe(2 * HOUR);
-    expect(due({ tier: 'hot', fails: 9 })).toBe(DAY);
+    expect(due({ tier: 'hot', fails: 1 })).toBe(4 * MIN);
+    expect(due({ tier: 'hot', fails: 2 })).toBe(8 * MIN);
+    expect(due({ tier: 'hot', fails: 3 })).toBe(16 * MIN);
+    expect(due({ tier: 'warm', fails: 2 })).toBe(HOUR);
+    expect(due({ tier: 'hot', fails: 10 })).toBe(DAY);
     expect(due({ tier: 'hot', fails: 500 })).toBe(DAY);
   });
   it('never reads a slow board sooner because it failed', () => {
@@ -284,8 +292,8 @@ describe('nextDue: when a board is read next', () => {
     expect(due({ tier: 'parked', fails: 1 })).toBe(14 * DAY);
   });
   it('does not ask again at once for a never-read board whose first read failed', () => {
-    expect(due({ tier: 'new', fails: 1 })).toBe(10 * MIN);
-    expect(due({ tier: 'new', fails: 2 })).toBe(20 * MIN);
+    expect(due({ tier: 'new', fails: 1 })).toBe(4 * MIN);
+    expect(due({ tier: 'new', fails: 2 })).toBe(8 * MIN);
   });
   it('never reads one Workable board more often than every 30 minutes, nor one Ashby board more often than every 2', () => {
     expect(due({ ats: 'workable', tier: 'hot' })).toBe(30 * MIN);
@@ -295,7 +303,7 @@ describe('nextDue: when a board is read next', () => {
     expect(due({ ats: 'workable', tier: 'warm' })).toBe(30 * MIN);
     expect(due({ ats: 'workable', tier: 'cold' })).toBe(DAY);
     expect(due({ ats: 'workable', tier: 'hot', fails: 1 })).toBe(HOUR);
-    expect(due({ ats: 'ashby', tier: 'hot' })).toBe(5 * MIN);
+    expect(due({ ats: 'ashby', tier: 'hot' })).toBe(2 * MIN);
     for (const tier of ['hot', 'warm', 'cold', 'parked'] as const) expect(due({ ats: 'ashby', tier }, () => 0)).toBeGreaterThanOrEqual(2 * MIN);
   });
   it('holds Ashby to 2 minutes even when hot boards are set to be read every minute', () => {
@@ -713,11 +721,11 @@ describe('afterFailure: a board whose read did not work', () => {
     let b = board({ dueAt: NOW, ...lists });
     b = afterFailure(b, 'failed', NOW, 'Greenhouse did not answer in time.', mid);
     expect(b.fails).toBe(1);
-    expect(b.dueAt).toBe(NOW + 10 * MIN);
+    expect(b.dueAt).toBe(NOW + 4 * MIN);
     expect(b.error).toBe('Greenhouse did not answer in time.');
     b = afterFailure(b, 'failed', NOW + 10 * MIN, 'Greenhouse did not answer in time.', mid);
     expect(b.fails).toBe(2);
-    expect(b.dueAt).toBe(NOW + 10 * MIN + 20 * MIN);
+    expect(b.dueAt).toBe(NOW + 10 * MIN + 8 * MIN);
     for (let i = 0; i < 40; i++) b = afterFailure(b, 'failed', NOW + DAY, 'Greenhouse answered with an error (500).', mid);
     expect(b.tier).toBe('hot');
     expect(b.why).toBeUndefined();
@@ -737,7 +745,7 @@ describe('afterFailure: a board whose read did not work', () => {
     const b = afterFailure(first, 'failed', NOW + DAY, 'Lever did not answer in time.', mid);
     expect(b.tier).toBe('hot');
     expect(b.goneAt).toBe(NOW);
-    expect(b.dueAt).toBe(NOW + DAY + 10 * MIN);
+    expect(b.dueAt).toBe(NOW + DAY + 4 * MIN);
   });
 });
 
@@ -999,9 +1007,9 @@ describe('isBaseline: is the next read of a board a first read', () => {
 describe("settle: a board's group and its time to be read", () => {
   const f = { now: NOW, maxOpen: 50, reposter: false, listOn: true };
   it('reads a followed board every five minutes and a quiet one once a day', () => {
-    expect(settle(board({ pinned: true, readAt: NOW - DAY }), f, 'next', mid)).toMatchObject({ tier: 'hot', dueAt: NOW + 5 * MIN });
+    expect(settle(board({ pinned: true, readAt: NOW - DAY }), f, 'next', mid)).toMatchObject({ tier: 'hot', dueAt: NOW + 2 * MIN });
     expect(settle(board({ origin: 'learned', readAt: NOW - DAY, open: 3, ids: ['1', '2', '3'] }), f, 'next', mid)).toMatchObject({ tier: 'cold', dueAt: NOW + DAY });
-    expect(settle(board({ origin: 'learned', readAt: NOW - DAY, open: 3, ids: ['1', '2', '3'], fit: 1 }), f, 'next', mid)).toMatchObject({ tier: 'warm', dueAt: NOW + 30 * MIN });
+    expect(settle(board({ origin: 'learned', readAt: NOW - DAY, open: 3, ids: ['1', '2', '3'], fit: 1 }), f, 'next', mid)).toMatchObject({ tier: 'warm', dueAt: NOW + 15 * MIN });
   });
   it('parks a board with more postings than a startup has, and says why', () => {
     const parked = settle(board({ origin: 'directory', readAt: NOW - DAY, open: 51 }), f, 'next', mid);
@@ -1028,7 +1036,7 @@ describe("settle: a board's group and its time to be read", () => {
     expect('dueAt' in settle(b, off, 'keep', mid)).toBe(false);
     expect(settle(b, off, 'next', mid).tier).toBe('cold');
     expect(settle(b, off, 'now', mid).dueAt).toBe(NOW);
-    expect(settle({ ...b, pinned: true }, off, 'next', mid).dueAt).toBe(NOW + 5 * MIN);
+    expect(settle({ ...b, pinned: true }, off, 'next', mid).dueAt).toBe(NOW + 2 * MIN);
     expect(settle(b, f, 'next', mid).dueAt).toBe(NOW + DAY);
     // A board Sobot learned from a job link is not part of the list.
     expect(settle({ ...b, origin: 'learned' }, off, 'next', mid).dueAt).toBe(NOW + DAY);

@@ -53,8 +53,8 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
   useEffect(() => {
     if (!view && items.length) setView(counts.new ? 'new' : 'all');
   }, [items.length]);
-  // The order people have without choosing one: best fit first for jobs to decide on, last change first elsewhere.
-  const usual = shown === 'new' || shown === 'other' ? ('fit' as const) : ('updated' as const);
+  // The order people have without choosing one: newest first for jobs to decide on (being early is the point), best fit first for the ones left out, last change first elsewhere.
+  const usual = shown === 'new' ? ('newest' as const) : shown === 'other' ? ('fit' as const) : ('updated' as const);
   const order = sort ?? { key: usual, down: true };
 
   const rows = useMemo(() => {
@@ -184,10 +184,10 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
             <option value="yes">Startups only</option>
             <option value="unknown">Size not known</option>
           </select>
-          <select value={order.key === 'newest' ? 'newest' : sort ? 'column' : ''} onChange={(e) => setSort(e.target.value === 'newest' ? { key: 'newest', down: true } : undefined)} aria-label="Order of the list">
-            <option value="">{usual === 'fit' ? 'Best fit first' : 'Last change first'}</option>
-            <option value="newest">Newest first</option>
-            {sort && sort.key !== 'newest' && (
+          <select value={!sort ? '' : sort.key === 'newest' ? 'newest' : sort.key === 'fit' && usual === 'newest' ? 'fit' : 'column'} onChange={(e) => setSort(e.target.value === 'newest' ? { key: 'newest', down: true } : e.target.value === 'fit' ? { key: 'fit', down: true } : undefined)} aria-label="Order of the list">
+            <option value="">{usual === 'newest' ? 'Newest first, startups on top' : usual === 'fit' ? 'Best fit first' : 'Last change first'}</option>
+            {usual === 'newest' ? <option value="fit">Best fit first</option> : <option value="newest">Newest first</option>}
+            {sort && sort.key !== 'newest' && !(sort.key === 'fit' && usual === 'newest') && (
               <option value="column">
                 By column: {COLUMN[sort.key]} {sort.down ? '↓' : '↑'}
               </option>
