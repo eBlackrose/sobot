@@ -3,6 +3,9 @@
  * looked for in the text of its posting, and the dashboard shows that site's icon. Nothing is asked of anybody here.
  */
 
+import { parseAtsUrl } from './ats';
+import type { Job } from './types';
+
 /** A picture address a job source gave: kept only when it is a plain https address. */
 export function logoUrl(v: unknown): string | undefined {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -12,7 +15,7 @@ export function logoUrl(v: unknown): string | undefined {
 
 const LEGAL = /[,.]?\s+(inc|llc|ltd|limited|gmbh|corp|corporation|co|plc|ag|sa|bv|pty|pbc)\.?$/i;
 /** A name as one word: "Acme Labs, Inc." -> "acmelabs". */
-const nameKey = (name: string) => name.trim().replace(LEGAL, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+export const nameKey = (name: string) => name.trim().replace(LEGAL, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 // What companies put around their name in a web address, and after it in their own name.
 const FRONT = /^(get|try|use|join|go|with|hello|hey|meet|team|we|my|the)(?=[a-z0-9]{3})/;
 const BACK = /(hq|app|labs?|ai|io|tech|technologies|software|systems|health|team|inc|co|group|global|works)$/;
@@ -41,4 +44,26 @@ export function siteGuess(company: string, text: string | undefined): string | u
     if (names.some((n) => keys.has(n))) return parts.slice(at).join('.');
   }
   return undefined;
+}
+
+/** The company's own job board page, for the systems whose page shows the company's logo in a way a program can read. */
+export function logoPage(j: Pick<Job, 'applyUrl' | 'url'>): string | undefined {
+  for (const link of [j.applyUrl, j.url]) {
+    const ref = link ? parseAtsUrl(link) : undefined;
+    if (!ref?.token || !/^[\w.-]{1,80}$/.test(ref.token)) continue;
+    if (ref.ats === 'greenhouse') return `https://job-boards.greenhouse.io/${ref.token}`;
+    if (ref.ats === 'lever') return `https://jobs.${ref.eu ? 'eu.' : ''}lever.co/${ref.token}`;
+    if (ref.ats === 'ashby') return `https://jobs.ashbyhq.com/${ref.token}`;
+  }
+  return undefined;
+}
+
+const unescape = (s: string) => s.replace(/\\u002F/gi, '/').replace(/\\\//g, '/').replace(/&amp;/g, '&');
+
+/** The logo a job board page shows: the square logo Ashby names in its page data, else the picture the page gives for link previews. */
+export function pageLogo(html: string): string | undefined {
+  const square = /"logoSquareImageUrl":"([^"]+)"/.exec(html)?.[1];
+  const meta = /<meta[^>]+property=["']og:image["'][^>]*>/i.exec(html)?.[0] ?? /<meta[^>]+content=["'][^"']+["'][^>]+property=["']og:image["'][^>]*>/i.exec(html)?.[0];
+  const preview = meta ? /content=["']([^"']+)["']/i.exec(meta)?.[1] : undefined;
+  return logoUrl(square ? unescape(square) : undefined) ?? logoUrl(preview ? unescape(preview) : undefined);
 }

@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BOARD_HOSTS, SITE_HOSTS } from './standins.mjs';
+import { BOARD_HOSTS, PAGE_HOSTS, SITE_HOSTS } from './standins.mjs';
 
 const t0 = Date.now();
 const at = () => `${String(Math.round((Date.now() - t0) / 1000)).padStart(4)}s`;
@@ -96,6 +96,8 @@ await ctx.route('**/*', (r) => {
   outside.push(url);
   return r.abort('blockedbyclient');
 });
+// The list of YC companies and the board pages a logo is read from: not part of this test. They answer "not here", which Sobot takes as no logo.
+for (const host of PAGE_HOSTS) await ctx.route(`https://${host}/**`, (r) => r.fulfill({ status: 404, contentType: "text/plain", body: "" }));
 /** Every request to a job site or a board host. */
 const asked = [];
 for (const host of [...BOARD_HOSTS, ...SITE_HOSTS]) {

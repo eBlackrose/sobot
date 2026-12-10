@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BOARD_HOSTS } from './standins.mjs';
+import { BOARD_HOSTS, PAGE_HOSTS } from './standins.mjs';
 
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
@@ -252,6 +252,23 @@ await ctx.route('**/*', (r) => {
   outside.push(url);
   return r.abort('blockedbyclient');
 });
+/** Requests for the public list of YC companies and for board pages (where a logo is read), and the pictures the dashboard loaded. */
+const pagesAsked = [];
+/** The companies the stand-in YC list names besides its made-up hundred. */
+let ycNames = [];
+for (const host of PAGE_HOSTS) {
+  await ctx.route(`https://${host}/**`, (r) => {
+    const u = new URL(r.request().url());
+    pagesAsked.push(`${u.host}${u.pathname}`);
+    if (host === 'yc-oss.github.io') {
+      const made = Array.from({ length: 120 }, (_, i) => ({ name: `Madeup Startup ${i}`, website: `https://madeup${i}.example`, team_size: 5 + i, batch: 'Winter 2024', status: 'Active' }));
+      const named = ycNames.map((name) => ({ name, website: 'https://listed.example', small_logo_thumb_url: 'https://cdn.example.com/yc/listed.png', team_size: 12, batch: 'Summer 2024', status: 'Active', one_liner: 'A made-up company' }));
+      return r.fulfill({ status: 200, contentType: 'application/json', headers: { etag: '"yc-1"' }, body: JSON.stringify([...made, ...named]) });
+    }
+    return r.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><head><meta property="og:image" content="https://cdn.example.com/logos${u.pathname}.png"></head><title>stand-in</title>` });
+  });
+}
+await ctx.route('https://cdn.example.com/**', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64') }));
 /** Every request to a board host or the public list: when it came, when it was answered, what was sent back. */
 const asked = [];
 /** Application forms that were opened: there must be none. */
@@ -290,6 +307,8 @@ await ctx.route('https://api.openai.com/**', async (r) => {
 // Application forms on the board sites: none may open.
 for (const host of ['jobs.lever.co', 'job-boards.greenhouse.io', 'boards.greenhouse.io', 'jobs.ashbyhq.com']) {
   await ctx.route(`https://${host}/**`, (r) => {
+    // A company's board page (one path part, asked for by the worker, not opened in a tab) is where its logo is read: that is not a form.
+    if (/^\/[^/]+\/?$/.test(new URL(r.request().url()).pathname) && r.request().resourceType() === 'fetch') return r.fallback();
     forms.push(r.request().url());
     return r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>stand-in</title>' });
   });
@@ -1011,6 +1030,37 @@ const skipsText = await page.innerText('#feed-skips');
 const hybrid = (await page.locator('#feed-skips li', { hasText: 'Staff Full Stack Engineer' }).allInnerTexts())[0] ?? '';
 check('15.5 the left-out list holds the hybrid posting with its reason', /New York/.test(hybrid) && /remote|hybrid|on site/i.test(hybrid.split('\n').slice(1).join(' ')), hybrid || skipsText.slice(0, 300));
 if (out) await page.screenshot({ path: path.join(out, 'feed-companies.png'), fullPage: true });
+
+// ================================================= 23. Logos and startup facts ==========================================
+say('23. logos and startup facts');
+{
+  const withPage = (j) => /^https:\/\/(job-boards\.greenhouse\.io|jobs\.(eu\.)?lever\.co|jobs\.ashbyhq\.com)\//.test(j.applyUrl ?? j.url ?? '');
+  // Rounds go on until every company's page was read: a round reads a few.
+  for (let i = 0; i < 12 && (await local('enrich:fresh')); i++) await tick();
+  let jobs = await rows('jobs');
+  const paged = jobs.filter(withPage);
+  const logoOk = paged.filter((j) => /^https:\/\/cdn\.example\.com\/logos\/[^/]+\.png$/.test(j.logo ?? ''));
+  check('23.1 a job from a company board has the logo its board page shows', paged.length >= 3 && logoOk.length === paged.length, { jobs: paged.length, withLogo: logoOk.length, sample: paged.find((j) => !logoOk.includes(j))?.applyUrl });
+  const boardPages = pagesAsked.filter((p) => !p.startsWith('yc-oss'));
+  check('23.2 each board page was asked for once', boardPages.length >= 1 && new Set(boardPages).size === boardPages.length, boardPages.slice(0, 8));
+  check('23.3 the list of YC companies was asked for once', pagesAsked.filter((p) => p.startsWith('yc-oss')).length === 1, pagesAsked.filter((p) => p.startsWith('yc-oss')).length);
+
+  // A company in the list: its size, batch and website are filled in, and what the job already had stays.
+  const bare = jobs.find((j) => !j.companyInfo?.size && !j.companyDomain && j.company.replace(/[^a-z0-9]/gi, '').length >= 4);
+  ycNames = bare ? [bare.company] : [];
+  await setLocal({ 'yc:state': {}, 'enrich:fresh': true });
+  await tick();
+  jobs = await rows('jobs');
+  const now = bare && jobs.find((j) => j.id === bare.id);
+  check('23.4 a job at a company in the YC list gets its size, batch and website, and keeps its own logo', !!now && now.companyInfo?.size === '12' && now.companyInfo?.founded === 2024 && now.companyInfo?.stage === 'YC Summer 2024' && now.companyDomain === 'listed.example' && (bare.logo ? now.logo === bare.logo : now.logo === 'https://cdn.example.com/yc/listed.png'), now && { company: now.company, info: now.companyInfo, domain: now.companyDomain, logo: now.logo });
+  await goTab('jobs');
+  await page.selectOption('select[aria-label="Kind of company"]', 'yes');
+  await page.waitForTimeout(400);
+  const startups = await page.locator('tbody tr[data-job]').count();
+  const tagged = await page.locator('tbody tr[data-job] .tag.good', { hasText: 'Startup' }).count();
+  await page.selectOption('select[aria-label="Kind of company"]', '');
+  check('23.5 the Jobs page can show startups only', startups >= 1 && tagged <= startups, { startups, tagged });
+}
 
 // ================================================= 2. Polite requests (the whole run) ==================================
 say('2. how every board request was made');

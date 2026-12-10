@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { logoUrl, siteGuess } from '../../src/shared/logo';
+import { logoPage, logoUrl, pageLogo, siteGuess } from '../../src/shared/logo';
+import { ycPatch, ycRows } from '../../src/shared/yc';
 import { companyInfo, jobVerdict, signsIn, startupVerdict } from '../../src/shared/startup';
 import { DEFAULT_SETTINGS } from '../../src/shared/settings';
 import { SITES } from '../../src/shared/sites';
@@ -85,5 +86,59 @@ describe('what a posting says about its own company', () => {
     expect(jobVerdict({ ...job, description: 'We are a team of 14, founded in 2024.' }, lim, 2026).kind).toBe('yes');
     expect(jobVerdict({ ...job, description: 'We are now 1200 people.' }, lim, 2026)).toMatchObject({ kind: 'no', why: '1200 people (your limit is 50)' });
     expect(jobVerdict({ ...job, description: 'A nice place to work.' }, lim, 2026).kind).toBe('unknown');
+  });
+});
+
+describe('logos from a company board page', () => {
+  it('knows the board page of a job by its link', () => {
+    expect(logoPage({ url: 'https://job-boards.greenhouse.io/acme/jobs/77', applyUrl: 'https://job-boards.greenhouse.io/acme/jobs/77' })).toBe('https://job-boards.greenhouse.io/acme');
+    expect(logoPage({ url: 'https://jobs.lever.co/Acme/1b2c3d4e-0000-4000-8000-000000000001', applyUrl: 'https://jobs.lever.co/Acme/1b2c3d4e-0000-4000-8000-000000000001/apply' })).toBe('https://jobs.lever.co/Acme');
+    expect(logoPage({ url: 'https://jobs.eu.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000001' })).toBe('https://jobs.eu.lever.co/acme');
+    expect(logoPage({ url: 'https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-4000-8000-000000000001' })).toBe('https://jobs.ashbyhq.com/acme');
+    expect(logoPage({ url: 'https://remoteok.com/remote-jobs/1' })).toBeUndefined();
+    expect(logoPage({ url: 'not a link' })).toBeUndefined();
+  });
+
+  it('reads the logo a board page shows', () => {
+    expect(pageLogo('<head><meta property="og:image" content="https://cdn.example.com/logos/acme.png?1&amp;2" /></head>')).toBe('https://cdn.example.com/logos/acme.png?1&2');
+    expect(pageLogo('<meta content="https://cdn.example.com/a.png" property="og:image">')).toBe('https://cdn.example.com/a.png');
+    expect(pageLogo('<meta property="og:image" content="https://cdn.example.com/wide.png"><script>{"logoSquareImageUrl":"https:\u002F\u002Fcdn.example.com\u002Fsquare.png"}</script>')).toBe('https://cdn.example.com/square.png');
+    expect(pageLogo('<meta property="og:image" content="/relative.png">')).toBeUndefined();
+    expect(pageLogo('<h1>Jobs</h1>')).toBeUndefined();
+  });
+});
+
+describe('the public list of YC companies', () => {
+  const list = [
+    { name: 'Acme Robotics', website: 'https://www.acmerobotics.example', small_logo_thumb_url: 'https://cdn.example.com/acme.png', team_size: 18, batch: 'Summer 2023', status: 'Active', one_liner: 'Robots for farms' },
+    { name: 'Old Giant', website: 'https://oldgiant.example', team_size: 4000, batch: 'Winter 2012', status: 'Public' },
+    { name: 'Closed Shop', website: 'https://closed.example', team_size: 2, batch: 'Winter 2020', status: 'Inactive' },
+    { name: 'Twin', website: 'https://twin-one.example', team_size: 5, batch: 'Fall 2024', status: 'Active' },
+    { name: 'Twinly', website: 'https://a.example', team_size: 5, batch: 'Fall 2024', status: 'Active' },
+    { name: 'Twinly', website: 'https://b.example', team_size: 9, batch: 'Winter 2022', status: 'Active' },
+    'junk',
+  ];
+  const rows = ycRows(list);
+  const lim = { ...DEFAULT_SETTINGS, startupMaxSize: 50, startupMaxAge: 5 };
+
+  it('keeps companies that are alive and whose name is theirs alone', () => {
+    expect(Object.keys(rows).sort()).toEqual(['acmerobotics', 'oldgiant', 'twin']);
+    expect(rows.acmerobotics).toEqual({ name: 'Acme Robotics', domain: 'acmerobotics.example', logo: 'https://cdn.example.com/acme.png', size: 18, batch: 'Summer 2023', year: 2023, about: 'Robots for farms' });
+    expect(ycRows({ error: 'not the list' })).toEqual({});
+  });
+
+  it('fills what a job does not know: website, logo, size, batch', () => {
+    const job = { source: 'board' as const, title: 'Full Stack Engineer', location: 'Remote, United States', remote: true, company: 'Acme Robotics, Inc.' };
+    const patch = ycPatch(job, rows)!;
+    expect(patch).toEqual({ companyDomain: 'acmerobotics.example', logo: 'https://cdn.example.com/acme.png', companyInfo: { size: '18', founded: 2023, stage: 'YC Summer 2023', about: 'Robots for farms' } });
+    expect(jobVerdict({ ...job, ...patch }, lim, 2026)).toMatchObject({ kind: 'yes' });
+    expect(jobVerdict({ ...job, company: 'Old Giant', ...ycPatch({ company: 'Old Giant' }, rows) }, lim, 2026).kind).toBe('no');
+  });
+
+  it('leaves alone what is known, and a company of the same name with another website', () => {
+    expect(ycPatch({ company: 'Acme Robotics', companyDomain: 'acmerobotics.example', logo: 'https://cdn.example.com/own.png', companyInfo: { size: '11-50', founded: 2022, stage: 'Seed', about: 'x' } }, rows)).toBeUndefined();
+    expect(ycPatch({ company: 'Acme Robotics', companyDomain: 'other.example' }, rows)).toBeUndefined();
+    expect(ycPatch({ company: 'Nobody Listed' }, rows)).toBeUndefined();
+    expect(ycPatch({ company: 'Twinly' }, rows)).toBeUndefined();
   });
 });

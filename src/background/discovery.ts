@@ -7,6 +7,7 @@ import { BOARD_ALT } from '../shared/kinds';
 import { aiReady, getActiveProfileId, getProfile, getSettings, hasResume, scopedId } from '../shared/settings';
 import type { BoardAts, Job, JobSource, WatchCompany } from '../shared/types';
 import { scoreJob } from './ai';
+import { noteFreshJobs } from './enrich';
 import { ask, dropPin, pinBoard, tryBoard } from './feed';
 
 /**
@@ -72,6 +73,8 @@ export async function upsertJob(j: Omit<Job, 'id' | 'discoveredAt' | 'status' | 
   const job: Job = { ...j, id, keys: others, dupKey: opening, discoveredAt: now, status, statusAt: now, history: [{ at: now, status, note: `Found via ${j.source === 'site' && j.via ? siteFeedName(j.via) : (FOUND[j.source] ?? j.source)}` }] };
   await tx.store.put(job);
   await tx.done;
+  // Its logo and the facts about its company are looked up in the next round.
+  void noteFreshJobs();
   return { job, created: true };
 }
 

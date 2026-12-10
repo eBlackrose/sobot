@@ -32,6 +32,7 @@ import { learnAnswers, planFields } from './plan';
 import { getQueue, holdForProfile, jobFinished, onAlarm, onTabLoaded, onTabRemoved, queueJobForTab, startQueue, stopQueue } from './queue';
 
 import { reopenAfterReload, startAutoReload } from './autoreload';
+import { enrichTick } from './enrich';
 
 void reopenAfterReload().then(startAutoReload);
 
@@ -81,6 +82,8 @@ chrome.storage.onChanged.addListener((c, area) => {
 chrome.alarms.onAlarm.addListener(async (a) => {
   // The company boards: one round a minute, autopilot on or off. A round that fails says so on the boards it read; the next one starts fresh.
   if (a.name === FEED_ALARM) {
+    // Logos and startup facts for the jobs kept so far; the new ones of this round are done in the next.
+    void enrichTick().catch((e) => console.error('[sobot] logos', e));
     // Company boards and job sites are different hosts: side by side.
     await Promise.all([feedTick().catch((e) => console.error('[sobot] feed', e)), sitesTick().catch((e) => console.error('[sobot] sites', e)), patrolTick().catch((e) => console.error('[sobot] patrol', e))]);
   }
@@ -362,7 +365,12 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return feedStatus();
     case 'feed.tick':
       // Null, never nothing, when no round ran: the page tells that apart from "no answer".
-      return (await feedTick(true)) ?? null;
+      {
+        const round = (await feedTick(true)) ?? null;
+        // The jobs of this round get their logo and company facts at once, so a person who asked for a round sees them.
+        await enrichTick().catch((e) => console.error('[sobot] logos', e));
+        return round;
+      }
     case 'feed.boards':
       return listBoards(msg.filter, msg.q);
     case 'feed.board':

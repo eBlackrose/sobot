@@ -29,3 +29,4 @@ paths:
 - A form stopped by a question only the profile may answer does not use up the job: `profileHolds` in `classify.ts` recognises it and `holdForProfile` pauses applying until the profile has the answer.
 - Answer memory holds only what `reusableAnswer` in `classify.ts` allows: short facts. Knockout questions, long texts, "why us" questions and answers naming the company are neither saved nor read back.
 - The background never opens a sign-in window by itself. Only a button the person presses does.
+- Logos and startup facts for kept jobs are the work of `enrich.ts` and nothing else: the public list of YC companies once a week, and a company's own board page (Greenhouse, Lever, Ashby) once per company, a few pages a minute. It only fills gaps on a job. A page host that refuses or shows a check for robots is left alone for a day. What a list row or a page gives is decided in `src/shared/yc.ts` and `src/shared/logo.ts`.

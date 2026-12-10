@@ -69,12 +69,14 @@ export function Jobs({ data, reload }: { data: Data; reload: () => void }) {
       .filter((it) => !way || applyWay(it.j) === way)
       .filter((it) => !kind || it.verdict.kind === kind)
       .sort((a, b) => {
+        // New jobs, in the usual order: companies known to be startups come before the ones nothing is known about.
+        if (!sort && shown === 'new' && (a.verdict.kind === 'yes') !== (b.verdict.kind === 'yes')) return a.verdict.kind === 'yes' ? -1 : 1;
         const [x, y] = [value(a), value(b)];
         // Unknown always goes last, whichever way the column is sorted.
         if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1;
         return (x < y ? -1 : x > y ? 1 : 0) * (order.down ? -1 : 1);
       });
-  }, [items, shown, q, minFit, source, way, kind, order.key, order.down]);
+  }, [items, shown, q, minFit, source, way, kind, sort, order.key, order.down]);
 
   const led = useMemo(() => ledgerOf(data.applied), [data.applied]);
   const open = items.find((it) => it.j.id === openId);

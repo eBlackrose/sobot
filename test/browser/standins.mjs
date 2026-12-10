@@ -7,8 +7,11 @@ export const BOARD_HOSTS = ['boards-api.greenhouse.io', 'api.lever.co', 'api.eu.
 /** The job sites whose public feeds Sobot can read (the hosts in src/shared/sites.ts). */
 export const SITE_HOSTS = ['hn.algolia.com', 'himalayas.app', 'weworkremotely.com', 'www.workingnomads.com', 'remotefirstjobs.com', 'jobicy.com', 'remoteok.com', 'remotive.com'];
 
+/** The public list of YC companies and the board pages a logo is read from. A test that shows such a page routes it itself. */
+export const PAGE_HOSTS = ['yc-oss.github.io', 'job-boards.greenhouse.io', 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com'];
+
 /** A Chromium switch: the board hosts and the job sites resolve to nothing, so a request that gets past the stand-ins fails instead of leaving the machine. */
-export const NO_BOARD_HOSTS = `--host-resolver-rules=${[...BOARD_HOSTS, ...SITE_HOSTS].map((h) => `MAP ${h} ~NOTFOUND`).join(', ')}`;
+export const NO_BOARD_HOSTS = `--host-resolver-rules=${[...BOARD_HOSTS, ...SITE_HOSTS, ...PAGE_HOSTS].map((h) => `MAP ${h} ~NOTFOUND`).join(', ')}`;
 
 /**
  * Answer every request to a board host, from pages and from the background worker alike.

@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BOARD_HOSTS, NO_BOARD_HOSTS, standInBoards } from './standins.mjs';
+import { BOARD_HOSTS, NO_BOARD_HOSTS, PAGE_HOSTS, standInBoards } from './standins.mjs';
 
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
@@ -237,7 +237,7 @@ function stubs({ hosts, boards }) {
       F.mails.push({ id, at: Date.now(), auth: init.headers.Authorization, mime: atob(raw), threadId: JSON.parse(init.body).threadId ?? `t${F.mails.length + 1}` });
       return json({ id, threadId: F.mails.at(-1).threadId });
     }
-    // Company job boards and the public list of them: "not found", unless the test gave the address an answer.
+    // Company job boards, the public list of them, the list of YC companies and the board pages a logo is read from: "not found", unless the test gave the address an answer.
     // "*.name" stands for every host under it: Recruitee and Workday give each company its own.
     const host = URL.canParse(url) ? new URL(url).host : '';
     if (url.startsWith('https://') && hosts.some((h) => (h.startsWith('*.') ? host.endsWith(h.slice(1)) : host === h))) {
@@ -308,7 +308,7 @@ const sw0 = worker() ?? (await ctx.waitForEvent('serviceworker'));
 const extId = new URL(sw0.url()).host;
 let restarts = 0;
 const arm = async () => {
-  if (await worker().evaluate(stubs, { hosts: BOARD_HOSTS, boards: boardAnswers })) restarts++;
+  if (await worker().evaluate(stubs, { hosts: [...BOARD_HOSTS, ...PAGE_HOSTS], boards: boardAnswers })) restarts++;
 };
 await arm();
 const F = () => worker().evaluate(() => globalThis.__flow);
