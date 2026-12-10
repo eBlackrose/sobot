@@ -78,7 +78,8 @@ export function JobPanel({ j, info, verdict, data, run, busy, error, set, close,
   );
 
   return (
-    <aside className="jobpanel" aria-label={`${j.company}, ${j.title}`}>
+    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+    <aside className="jobpanel" role="dialog" aria-modal="true" aria-label={`${j.company}, ${j.title}`}>
       <div className="jp-head">
         <div className="jp-top">
           <div className="jp-name">
@@ -361,5 +362,6 @@ export function JobPanel({ j, info, verdict, data, run, busy, error, set, close,
         )}
       </div>
     </aside>
+    </div>
   );
 }

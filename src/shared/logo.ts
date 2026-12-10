@@ -54,6 +54,7 @@ export function logoPage(j: Pick<Job, 'applyUrl' | 'url'>): string | undefined {
     if (ref.ats === 'greenhouse') return `https://job-boards.greenhouse.io/${ref.token}`;
     if (ref.ats === 'lever') return `https://jobs.${ref.eu ? 'eu.' : ''}lever.co/${ref.token}`;
     if (ref.ats === 'ashby') return `https://jobs.ashbyhq.com/${ref.token}`;
+    if (ref.ats === 'smartrecruiters') return `https://careers.smartrecruiters.com/${ref.token}`;
   }
   return undefined;
 }
@@ -67,3 +68,6 @@ export function pageLogo(html: string): string | undefined {
   const preview = meta ? /content=["']([^"']+)["']/i.exec(meta)?.[1] : undefined;
   return logoUrl(square ? unescape(square) : undefined) ?? logoUrl(preview ? unescape(preview) : undefined);
 }
+
+/** Is this one of the board pages a logo is read from? Asked before a page named by the dashboard is fetched. */
+export const isLogoPage = (url: string): boolean => /^https:\/\/(job-boards\.greenhouse\.io|jobs\.(eu\.)?lever\.co|jobs\.ashbyhq\.com|careers\.smartrecruiters\.com)\/[\w.-]{1,80}$/.test(url);

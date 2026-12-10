@@ -25,7 +25,7 @@ const MENU: { group: string; items: { id: Tab; label: string; icon: string; abou
   {
     group: 'Applications',
     items: [
-      { id: 'jobs', label: 'Jobs', icon: 'M4 7h16v12H4zM9 7V5h6v2M4 12h16', about: 'Click a job to see everything about it on the right.' },
+      { id: 'jobs', label: 'Jobs', icon: 'M4 7h16v12H4zM9 7V5h6v2M4 12h16', about: 'Newest first. Click a job to open it.' },
       { id: 'interviews', label: 'Interviews', icon: 'M4 5h16v15H4zM8 3v4M16 3v4M4 10h16', about: 'Upcoming and past interviews, with your notes.' },
       { id: 'history', label: 'History', icon: 'M12 7v5l3 2M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5', about: 'Everything that happened, newest first.' },
     ],

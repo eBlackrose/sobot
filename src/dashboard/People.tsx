@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { db } from '../shared/db';
 import { send } from '../shared/messages';
+import { waitingWhy } from '../shared/email';
 import { DEFAULT_SETTINGS, getSettings, saveSettings } from '../shared/settings';
 import type { Contact, Outreach, OutreachStatus, Settings } from '../shared/types';
 import { ago, useAction, useProfiles, useSession, type Data } from './hooks';
@@ -60,10 +61,29 @@ function GmailSetup({ onSaved }: { onSaved: () => void }) {
   );
 }
 
+/** Chrome's own prompt for reading company websites, which the emails are written from. */
+function SiteAccess() {
+  const [ok, setOk] = useState<boolean>();
+  useEffect(() => void chrome.permissions.contains({ origins: ['https://*/*'] }).then(setOk), []);
+  if (ok === undefined) return null;
+  return ok ? (
+    <p className="muted" id="site-access">
+      Before writing to someone, Sobot reads their company's own website (front page and about page, once per company), so the email is about their business.
+    </p>
+  ) : (
+    <p className="notice warn" id="site-access">
+      Emails are better when Sobot may read each company's own website first (front page and about page, once per company). Chrome asks you once.{' '}
+      <button className="sm" onClick={() => void chrome.permissions.request({ origins: ['https://*/*'] }).then(setOk)}>
+        Allow reading company websites
+      </button>
+    </p>
+  );
+}
+
 const MODES: [Settings['outreach'], string, string][] = [
   ['off', 'Off', 'No contact search, no emails, no follow-ups. No RocketReach or ContactOut credits are used.'],
   ['draft', 'Write drafts', 'After each application Sobot finds the people who hire and writes to them. Nothing is sent until you approve it.'],
-  ['send', 'Send by itself', 'While autopilot is on, emails go out without your approval, within the daily limit and hours in Settings. With autopilot off they wait for you.'],
+  ['send', 'Send by itself', 'While autopilot is on, emails go out without your approval, within the daily limit and hours in Settings, including drafts written earlier. With autopilot off they wait for you.'],
 ];
 
 /** The one switch for outreach, on the Emails page and in Settings. */
@@ -115,6 +135,12 @@ export function OutreachTab({ data, reload }: { data: Data; reload: () => void }
       <div className="card">
         <b>Outreach to contacts</b>
         {ready && <OutreachMode s={s} onChange={(outreach) => void saveSettings({ outreach }).then(setS)} />}
+        {ready && drafts.length + approved > 0 && waitingWhy(s, connected) && (
+          <p className="notice warn" id="waiting-why">
+            {drafts.length + approved} written, not sent. {waitingWhy(s, connected)}
+          </p>
+        )}
+        {ready && s.outreach !== 'off' && <SiteAccess />}
       </div>
       <div className="bar">
         <div className="chips">

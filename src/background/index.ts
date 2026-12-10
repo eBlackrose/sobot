@@ -32,7 +32,7 @@ import { learnAnswers, planFields } from './plan';
 import { getQueue, holdForProfile, jobFinished, onAlarm, onTabLoaded, onTabRemoved, queueJobForTab, startQueue, stopQueue } from './queue';
 
 import { reopenAfterReload, startAutoReload } from './autoreload';
-import { enrichTick } from './enrich';
+import { enrichTick, wantLogos } from './enrich';
 
 void reopenAfterReload().then(startAutoReload);
 
@@ -371,6 +371,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
         await enrichTick().catch((e) => console.error('[sobot] logos', e));
         return round;
       }
+    case 'logos.want':
+      return wantLogos(msg.pages);
     case 'feed.boards':
       return listBoards(msg.filter, msg.q);
     case 'feed.board':

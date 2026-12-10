@@ -734,7 +734,7 @@ say('17. every posting is kept, and a change of filters checks them again');
   // The page opens on the postings that pass the filters; the rest (another country, another role, an office) come with the chip switched off.
   const fitting = await page.locator('table[data-postings] tbody tr').count();
   const leftOut = await page.locator('table[data-postings] tbody tr', { hasText: 'Left out' }).count();
-  await page.click('button.chip:text("Fits my filters")');
+  await page.selectOption('select[aria-label="Which postings"]', 'all');
   await page.waitForTimeout(1200);
   const shown = await page.locator('table[data-postings] tbody tr').count();
   const open = seen.filter((x) => x.closedAt === undefined).length;

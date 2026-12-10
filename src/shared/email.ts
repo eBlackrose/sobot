@@ -1,3 +1,4 @@
+import type { Settings } from './types';
 import type { Profile } from './types';
 
 /** Who the email is for decides what they care about and which shapes suit them. */
@@ -42,7 +43,7 @@ export const SHAPES: Shape[] = [
   {
     id: 'short-note',
     for: ['founder', 'engineering', 'recruiter', 'other'],
-    how: 'Three or four sentences in total. You applied, who you are in one line (current or last job and what you do there), why this role and not just any role, and a simple ask.',
+    how: 'The plainest of the shapes. You applied, who you are in one line (current or last job and what you do there), why this role and not just any role, and a simple ask.',
   },
   {
     id: 'question',
@@ -96,7 +97,17 @@ export function emailProblems(body: string, names: string[] = [], maxWords = 110
   if (words > maxWords) out.push(`it is ${words} words; keep it under ${maxWords}`);
   const withFigures = text.split(/(?<=[.!?])\s+|\n+/).filter((x) => /\d/.test(x));
   const figures = text.match(/\d[\d,.]*/g) ?? [];
-  if (withFigures.length > 1 || figures.length > 2) out.push('it reads like a list of metrics; keep at most one figure, or none, and say the rest in words');
+  if (withFigures.length > 2 || figures.length > 3) out.push('it reads like a list of metrics; keep at most two figures and say the rest in words');
   for (const [re, what] of STOCK) if (re.test(text)) out.push(`it uses ${what}`);
   return out;
+}
+
+/** Why emails that are written are not going out by themselves, in the order to fix it. Nothing when they are. */
+export function waitingWhy(s: Pick<Settings, 'outreach' | 'autopilot' | 'googleClientId'>, connected: boolean): string {
+  if (s.outreach === 'off') return 'Outreach is off: nothing is written or sent.';
+  if (s.outreach === 'draft') return 'Outreach is set to "Write drafts", so every email waits for your approval. Choose "Send by itself" above to let them go out.';
+  if (!s.googleClientId) return 'Emails wait because Gmail is not set up yet. Follow the steps below.';
+  if (!connected) return 'Emails wait because Gmail is not connected. Press Connect Gmail.';
+  if (!s.autopilot) return 'Emails wait because Autopilot is off. Sobot sends by itself only while Autopilot is on (the switch at the top).';
+  return '';
 }

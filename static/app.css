@@ -77,7 +77,7 @@ button:focus-visible, .filebtn:focus-within { outline: none; box-shadow: 0 0 0 3
 button:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
 button.primary { background: var(--grad); border-color: transparent; color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(124, 58, 237, .28); }
 button.primary:hover:not(:disabled) { background: var(--grad); filter: brightness(1.07); border-color: transparent; }
-button.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--ink2); }
+button.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--brand2); }
 button.ghost:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
 button.danger { color: var(--bad); }
 button.danger:hover:not(:disabled) { background: var(--badbg); border-color: var(--bad); }
@@ -225,6 +225,7 @@ select.st { padding: 3px 24px 3px 10px; background-position: right 7px center; }
 
 .notice { background: var(--brand-soft); color: var(--brand2); border-radius: 10px; padding: 9px 13px; font-weight: 500; }
 .notice.bad { background: var(--badbg); color: var(--bad); }
+.notice.warn { background: var(--warnbg); color: var(--warn); }
 .notice.stale { margin-bottom: 16px; }
 .notice b { font-weight: 700; }
 .notice.ok { background: var(--okbg); color: var(--ok); }
@@ -248,7 +249,6 @@ select.st { padding: 3px 24px 3px 10px; background-position: right 7px center; }
 .jobs td.co .meta .who { font-weight: 600; }
 .jobs td.co .src { color: var(--muted); }
 .jobs td.co .why { font-size: 12px; }
-.jobs.split .src, .jobs.split .why { display: none; }
 .jobs tbody tr:not(.empty) { cursor: pointer; }
 .jobs tbody tr.on td { background: var(--brand-soft); }
 .jobs tbody tr.on td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
@@ -262,9 +262,10 @@ select.st { padding: 3px 24px 3px 10px; background-position: right 7px center; }
 .fit { display: inline-block; min-width: 34px; text-align: center; border-radius: 8px; padding: 2px 6px; font-weight: 700; background: var(--bg); color: var(--ink2); }
 .fit.hi { background: var(--okbg); color: var(--ok); }
 .fit.mid { background: var(--warnbg); color: var(--warn); }
-.jobs.split .hs { display: none; }
 
-.jobpanel { flex: none; width: clamp(380px, 35vw, 580px); position: sticky; top: calc(var(--top-h) + 14px); height: calc(100vh - var(--top-h) - 28px); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 28px rgba(46, 16, 101, .1); overflow: hidden; }
+/* A job opens over the list, in the middle of the page. The menu stays free, so another page is one click away. */
+.modal-back { position: fixed; top: 0; right: 0; bottom: 0; left: 236px; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(6, 5, 12, .62); }
+.jobpanel { flex: none; width: min(980px, 100%); height: min(90vh, 940px); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 28px rgba(46, 16, 101, .1); overflow: hidden; }
 .jp-head { padding: 14px 18px 0; border-bottom: 1px solid var(--line); }
 .jp-head > p { margin: 0 0 10px; }
 .jp-top { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; }
@@ -284,11 +285,8 @@ select.st { padding: 3px 24px 3px 10px; background-position: right 7px center; }
 .jp-body .notice { margin-bottom: 10px; font-weight: 400; }
 .jp-body .panel { border: 0; padding: 0; margin: 0 0 6px; }
 .jp-body .posting { max-height: none; }
-@media (max-width: 1180px) {
-  .jobpanel { position: fixed; right: 12px; width: min(540px, calc(100vw - 24px)); z-index: 15; }
-  .jobs.split .hs { display: table-cell; }
-  .jobs.split .src { display: inline; }
-  .jobs.split .why { display: block; }
+@media (max-width: 760px) {
+  .modal-back { left: 0; padding: 10px; }
 }
 
 /* Tags to add and remove, paired selects, skills */
@@ -336,3 +334,11 @@ td.co .tag { margin-left: 6px; padding: 1px 6px; font-size: 11px; }
 .steps li::before { content: counter(step); position: absolute; left: 0; top: -2px; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--brand-soft); color: var(--brand2); font-weight: 700; font-size: 13px; }
 .steps .copy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
 .steps code { padding: 4px 8px; border-radius: 6px; background: var(--brand-soft); font-size: 12.5px; overflow-wrap: anywhere; }
+
+/* All postings: the same row as the Jobs list (logo, title, a line under it). */
+.postings td { vertical-align: middle; }
+.postings td.co .role { font-weight: 600; color: var(--ink); text-decoration: none; }
+.postings td.co a.role:hover { color: var(--brand2); text-decoration: underline; }
+.postings td.co .meta { color: var(--ink2); font-size: 13px; margin-top: 2px; }
+.postings td .tag { margin-left: 6px; padding: 1px 6px; font-size: 11px; }
+.postings td.actions { text-align: right; white-space: nowrap; }

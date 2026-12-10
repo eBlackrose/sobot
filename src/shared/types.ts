@@ -78,6 +78,8 @@ export interface Job {
   companyDomain?: string;
   /** Address of the company's logo picture, when the job source has one. */
   logo?: string;
+  /** What the company's own website says about it, and when it was read. Empty text: the site gave nothing. */
+  research?: { at: number; text: string };
   /** Size, founding year and stage, from the job source or typed in by the person. */
   companyInfo?: CompanyInfo;
   location?: string;

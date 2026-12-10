@@ -4,6 +4,7 @@ import { aiReady, autopilotGaps, getActiveProfileId, getProfile, getSettings, sa
 import { applyRank, autoApply, jobVerdict, onePerFirm, withoutTwins } from '../shared/startup';
 import { AUTO_TAB as TAB, importFromJobright } from './jobrightTab';
 import { notify } from './notify';
+import { approveWaiting, sendApproved } from './outreach';
 import { getQueue, startQueue } from './queue';
 
 /**
@@ -51,6 +52,8 @@ export async function setAutopilot(on: boolean) {
 export async function autopilotCheck() {
   const pid = await getActiveProfileId();
   if (!(await getSettings(pid)).autopilot) return;
+  // Emails written while Sobot was not sending by itself go out now, at the sender's own pace.
+  if (await approveWaiting().catch(() => 0)) void sendApproved().catch(() => {});
   try {
     await importFromJobright(true);
   } catch (e) {

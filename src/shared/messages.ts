@@ -89,6 +89,7 @@ export type Msg =
   | { type: 'feed.status' }
   /** Run one round of board reads now. */
   | { type: 'feed.tick' }
+  | { type: 'logos.want'; pages: string[] }
   /** Boards for the Companies page: at most 100 rows, without their id lists. */
   | { type: 'feed.boards'; filter: 'problems' | 'pinned' | 'hot' | 'search'; q?: string }
   /** `retry`: read it now. `stop` / `start`: leave it alone / read it again. `reset`: forget what was seen and take a new baseline. */

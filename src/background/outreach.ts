@@ -2,6 +2,7 @@ import { db, logEvent, sentToday } from '../shared/db';
 import { getActiveProfileId, getProfile, getSettings, hasContactKey } from '../shared/settings';
 import type { Outreach, Settings } from '../shared/types';
 import { draftOutreach } from './ai';
+import { companySite } from './research';
 import { findContacts } from './contacts';
 import { followUpDue, FOLLOW_UP_TOO_LATE_DAYS } from '../shared/mail';
 import { NO_READ, searchMail, sendMail } from './gmail';
@@ -24,7 +25,9 @@ export async function draftFor(jobId: string, contactId: string, step = 0, appro
   // What colleagues at the same company were already sent, so this one is built and worded differently.
   const mates = new Set((await d.getAll('contacts')).filter((c) => c.profileId === job.profileId && c.id !== contactId && (contact.domain ? c.domain === contact.domain : c.company === contact.company)).map((c) => c.id));
   const others = step > 0 ? [] : (await d.getAll('outreach')).filter((o) => o.profileId === job.profileId && o.step === 0 && mates.has(o.contactId)).sort((a, b) => b.createdAt - a.createdAt);
-  const { subject, body, shape } = await draftOutreach(job, contact, profile, s, step > 0 && prior ? { subject: prior.subject, body: prior.body } : undefined, others);
+  // What the company says about itself, so a first email is about their business and not only about the posting.
+  const site = step > 0 ? undefined : await companySite(job).catch(() => undefined);
+  const { subject, body, shape } = await draftOutreach(job, contact, profile, s, step > 0 && prior ? { subject: prior.subject, body: prior.body } : undefined, others, site);
   const o: Outreach = {
     id: uid(),
     profileId: job.profileId,
@@ -41,6 +44,30 @@ export async function draftFor(jobId: string, contactId: string, step = 0, appro
   };
   await d.put('outreach', o);
   return o;
+}
+
+/**
+ * Drafts that only wait because they were written while Sobot was not sending by itself: approve them, for every profile
+ * that sends by itself now. A draft held back for a reason (an unverified address) stays a draft for the person to decide.
+ * Returns how many were approved. Sending is still the work of sendApproved, with its caps, gaps and hours.
+ */
+export async function approveWaiting(): Promise<number> {
+  const d = await db();
+  const drafts = (await d.getAllFromIndex('outreach', 'status', 'draft')).filter((o) => !o.error);
+  let n = 0;
+  const sends = new Map<string, boolean>();
+  for (const o of drafts) {
+    if (!sends.has(o.profileId)) sends.set(o.profileId, sendsByItself(await getSettings(o.profileId)));
+    if (!sends.get(o.profileId)) continue;
+    const tx = d.transaction('outreach', 'readwrite');
+    const cur = await tx.store.get(o.id);
+    if (cur?.status === 'draft' && !cur.error) {
+      await tx.store.put({ ...cur, status: 'approved' });
+      n++;
+    }
+    await tx.done;
+  }
+  return n;
 }
 
 /** After an application: find people, then queue one draft per person who has never been emailed. */

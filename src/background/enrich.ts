@@ -1,7 +1,7 @@
 import { companyKey } from '../shared/ats';
 import { boardsNamed, changeBoard, db } from '../shared/db';
 import { nextDue } from '../shared/feed';
-import { logoPage, pageLogo } from '../shared/logo';
+import { isLogoPage, logoPage, pageLogo } from '../shared/logo';
 import { YC, ycPatch, ycRows, ycStartup, type YcRows } from '../shared/yc';
 import type { Job } from '../shared/types';
 
@@ -91,6 +91,46 @@ async function readLogo(url: string): Promise<{ logo?: string; refused?: boolean
   }
 }
 
+/** Keep what was read, together with what another reader saved in the meantime. */
+async function savePages(pages: Pages, stops: Record<string, number>): Promise<void> {
+  const now = await local().get([PAGES, STOPS]);
+  await local().set({ [PAGES]: { ...(now[PAGES] as Pages | undefined), ...pages }, [STOPS]: { ...(now[STOPS] as Record<string, number> | undefined), ...stops } });
+}
+
+/**
+ * Logos for companies the person is looking at (the All postings page names their board pages).
+ * The same rules as the round: a page is read once, a few at a time, and a site that refuses is left alone for a day.
+ * Returns how many pages were read.
+ */
+export async function wantLogos(urls: string[]): Promise<number> {
+  return navigator.locks.request('sobot-logos', async () => {
+    const now = Date.now();
+    const got = await local().get([PAGES, STOPS]);
+    const pages = (got[PAGES] as Pages | undefined) ?? {};
+    const stops = (got[STOPS] as Record<string, number> | undefined) ?? {};
+    const mine: Pages = {};
+    let read = 0;
+    for (const page of [...new Set(urls)].slice(0, 100)) {
+      if (read >= 12) break;
+      if (typeof page !== 'string' || !isLogoPage(page)) continue;
+      const known = pages[page];
+      if (known?.logo || (known && known.at + AGAIN_MS > now)) continue;
+      const host = new URL(page).hostname;
+      if ((stops[host] ?? 0) > now) continue;
+      read++;
+      const { logo, refused } = await readLogo(page);
+      if (refused) {
+        stops[host] = now + 24 * 60 * 60_000;
+        continue;
+      }
+      mine[page] = { at: now, ...(logo ? { logo } : {}) };
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (read) await savePages(mine, stops);
+    return read;
+  });
+}
+
 /** One round: the list when it is due, then every job that lacks a logo or facts. Called once a minute; does nothing when nothing is new. */
 export async function enrichTick(): Promise<void> {
   const now = Date.now();
@@ -137,7 +177,7 @@ export async function enrichTick(): Promise<void> {
     if (logo) for (const id of ids) change.set(id, { ...change.get(id), logo });
     await new Promise((r) => setTimeout(r, 800));
   }
-  if (read) await local().set({ [PAGES]: pages, [STOPS]: stops });
+  if (read) await savePages(pages, stops);
   // More companies than one round reads: go on next minute.
   if (waiting) await noteFreshJobs();
 
